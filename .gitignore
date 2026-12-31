@@ -1,0 +1,17 @@
+/ArcModManager.exe
+/arcmodmanager
+/arcmodmanager.exe
+/dist/
+*.pkg
+*.fsb
+*.fev
+*.sfd
+*.xex
+*.arcmod
+*.[Ee][Xx][Ee]
+*.arcnew
+*.bak
+/Originals/
+/Exports/
+/Patches/
+/testdata/local/

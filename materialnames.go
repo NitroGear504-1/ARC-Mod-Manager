@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+package main
+
+const materialNames = `AmbientOcclusionCurveValue
+AmbientOcclusionTextureSampler
+BlendToGroundParams
+ChargingBaseColor
+ChargingFactor
+ChargingGlowColor
+ColoredSpecularAmount
+DamageFactor
+DeepWaterRGBRamp
+DirectionXYSteepnessTiling1
+DirectionXYSteepnessTiling2
+DirectionXYSteepnessTiling3
+DirectionXYSteepnessTiling4
+DirectionalDiffuseAmount
+DustFresnelColor
+DustFresnelParams
+FresnelReflectanceParams
+LightEmissionTextureMultiplier
+LightEmissionTextureSampler
+ProceduralSkyParams1
+ReflectanceCurveMinMaxSpecularSharpness
+SecondSpecularParams
+SecondUVDiffuseMultiplySampler
+ShieldColor
+ShieldFactor
+SpecularMultiplierValue
+SpecularSharpness
+StealthColor
+StealthFactor
+TextureBackdropSampler
+WaveScaleSpeedSteepnessTiling
+baseTexture
+damageTexture
+maskTexture
+modulationAlpha
+modulationColor
+normalTexture
+secondMaskTexture
+waterTexture1`
