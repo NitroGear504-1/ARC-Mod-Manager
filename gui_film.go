@@ -180,7 +180,6 @@ func (g *Gui) drawFilm(r Rect) {
 	}
 	low := r.Bottom(g.n(98), g.n(8))
 	g.Fill(r, 0)
-	g.Border(r, 1, th.Line)
 	n := v.picture()
 	v.ask(g, n)
 	in := r.Inset(1)
@@ -195,6 +194,8 @@ func (g *Gui) drawFilm(r Rect) {
 		un()
 	}
 	v.mu.Unlock()
+	g.rounded(r, g.n(9), th.Panel, 1, false, true)
+	g.rim(r, 9, th.Line)
 	if _, _, hit := g.press("film", r); hit {
 		g.after = append(g.after, g.toggleFilm)
 	}
@@ -383,7 +384,7 @@ func (g *Gui) drawFilms(r Rect) {
 	if !s.ready {
 		s.load(g.app.game)
 	}
-	l := g.box(r.Left(max(g.n(290), r.W*26/100), g.n(10)))
+	l := g.splitPane(&r, "film list", &g.panes.films, 26, 290, 540)
 	row := l.Top(g.n(30), g.n(8))
 	if g.button(row.Left((row.W-g.n(8))/2, g.n(8)), "make film", "Make a film", look{main: true, tip: "A new .sfd film from pictures, a GIF or a video"}) {
 		g.after = append(g.after, func() { g.makeFilm(nil, false, nil) })
@@ -404,6 +405,7 @@ func (g *Gui) drawFilms(r Rect) {
 		in := r.Pad(g.n(6), 0)
 		g.label(in.Right(g.n(70), g.n(6)), sizeText(s.rows[i].Size()), th.Dim, right)
 		g.label(in, s.rows[i].Name(), th.Text, left)
+		g.tooltip(in, s.rows[i].Name())
 	}); i >= 0 && i != sel {
 		path := filepath.Join(g.app.game, s.rows[i].Name())
 		g.after = append(g.after, func() { g.loadFilm(path, g.playFilm) })
@@ -619,7 +621,7 @@ func (g *Gui) makeFilm(files []string, suit bool, done func(string)) {
 			return
 		}
 		if first == nil {
-			g.Border(look1, 1, th.Line)
+			g.rim(look1, 6, th.Line)
 			g.empty(look1.Inset(g.n(20)), "The film shows up here")
 			return
 		}

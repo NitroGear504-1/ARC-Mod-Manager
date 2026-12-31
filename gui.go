@@ -56,6 +56,12 @@ type Gui struct {
 	dropTo  func([]string) // Where dropped files go while a dialog wants them.
 	mods    []modItem
 	saveDir string
+
+	recentQuery string
+	viewport    previewOptions
+	panes       struct {
+		packages, objects, single, sounds, films, patches float64
+	}
 }
 
 func NewGui(app *App, u *UI, pl *Player) *Gui {
@@ -164,8 +170,8 @@ func (g *Gui) drawBusy() bool {
 	g.FillA(g.clip, 0, .6)
 	w := min(g.n(460), g.W-g.n(20))
 	r := Rect{(g.W - w) / 2, (g.H - g.n(84)) / 2, w, g.n(84)}
-	g.Fill(r, g.th.Panel)
-	g.Border(r, 1, g.th.Line2)
+	g.surface(r, 10, g.th.Panel)
+	g.rim(r, 10, g.th.Line2)
 	b.mu.Lock()
 	s := b.text
 	b.mu.Unlock()
@@ -320,7 +326,7 @@ func (g *Gui) turn(to int) {
 
 // box is a part with its own background.
 func (g *Gui) box(r Rect) Rect {
-	g.Fill(r, g.th.Panel)
+	g.surface(r, 10, g.th.Panel)
 	return r.Inset(g.n(8))
 }
 
@@ -432,16 +438,26 @@ func (g *Gui) reset() {
 
 func (g *Gui) drawHome() {
 	r := Rect{0, 0, g.W, g.H}
-	side := r.Left(g.n(260), 0)
-	g.Fill(side, g.th.Panel)
-	right := r.Right(max(g.n(380), g.W*34/100), 0)
-	g.Fill(right, g.th.Panel)
-	side = side.Inset(g.n(16))
+	// Keep the actions available even when the window is short or DPI is high.
+	rail := r.Left(min(g.n(286), max(g.n(202), r.W/4)), 0)
+	g.Fill(rail, g.th.Panel)
+	g.Fill(rail.Right(1, 0), g.th.Line)
+	side := rail.Inset(g.n(16))
 	b := side.Top(g.n(44), g.n(18))
-	g.logo(b.Left(g.n(42), g.n(12)))
-	g.labelIn(g.bold, b.Top(g.n(24), 0), "Arc Mod Manager", g.th.Text, left, 16)
-	g.label(b, version, g.th.Dim, left)
-	if g.button(side.Top(g.n(34), g.n(14)), "set working", "Set working folder", look{left: true}) {
+	g.logo(b.Left(g.n(42), g.n(10)))
+	title := "ARC Mod Manager"
+	if b.W < g.n(148) {
+		title = "ARC"
+	}
+	g.labelIn(g.bold, b.Top(g.n(24), 0), title, g.th.Text, left, 16)
+	g.label(b, "v"+version, g.th.Accent, left)
+	theme := side.Bottom(g.n(30), g.n(12))
+	compact := side.H < g.n(338)
+	h := min(g.n(38), max(0, side.H/4-g.n(8)))
+	if !compact {
+		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "WORKSPACE", g.th.Dim, left, 11)
+	}
+	if g.button(side.Top(h, g.n(8)), "set working", "Set working folder", look{left: true}) {
 		g.after = append(g.after, func() {
 			if p := g.pf.PickFolder("Working folder", g.app.cfg.Working); p != "" {
 				if err := g.app.SetWorking(p); err != nil {
@@ -452,7 +468,11 @@ func (g *Gui) drawHome() {
 			}
 		})
 	}
-	if g.button(side.Top(g.n(34), g.n(14)), "open game", "Open game folder", look{left: true}) {
+	if !compact {
+		side.Top(g.n(16), 0)
+		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "OPEN", g.th.Dim, left, 11)
+	}
+	if g.button(side.Top(h, g.n(8)), "open game", "Open game folder", look{left: true, main: true, tip: "Choose the folder with Default.xex and IronMan.pkg"}) {
 		g.after = append(g.after, func() {
 			start := ""
 			for _, x := range g.app.recents() {
@@ -466,91 +486,148 @@ func (g *Gui) drawHome() {
 			}
 		})
 	}
-	if g.button(side.Top(g.n(34), 0), "open package", "Open single package", look{left: true}) {
+	if g.button(side.Top(h, g.n(8)), "open package", "Open single package", look{left: true}) {
 		g.after = append(g.after, func() {
 			if l := g.pf.PickFiles("Package to open", "*.pkg", false); len(l) > 0 {
 				g.openSingle(l[0])
 			}
 		})
 	}
-	side.Top(g.n(14), 0)
-	if g.button(side.Top(g.n(34), 0), "open film", "Open film", look{left: true, tip: "Plays a .sfd film of the game"}) {
+	if g.button(side.Top(h, g.n(8)), "open film", "Open film", look{left: true, tip: "Plays a .sfd film of the game"}) {
 		g.after = append(g.after, g.pickFilm)
 	}
-	names, keys := []string{"Black theme", "Dark theme", "Light theme"}, []string{"black", "dark", "light"}
+	if !compact {
+		g.labelIn(g.bold, side.Bottom(g.n(26), 0), "APPEARANCE", g.th.Dim, left, 11)
+	}
+	names := []string{"Black theme", "Dark theme", "Light theme", "ARC theme"}
+	keys := []string{"black", "dark", "light", "arc"}
 	now := 0
 	for i, k := range keys {
 		if k == g.app.cfg.Theme {
 			now = i
 		}
 	}
-	if i := g.choose(side.Bottom(g.n(28), 0), "theme", names[now], names); i >= 0 {
+	if i := g.choose(theme, "theme", names[now], names); i >= 0 {
 		g.setTheme(keys[i])
 		g.app.save()
 	}
 
-	mid := r.Pad(g.n(24), g.n(16))
-	mid.Top(g.n(62), 0)
-	mid.Top(g.para(mid, g.app.cfg.Working, g.th.Text), 0)
-	for _, s := range []string{"Your changes, patches, exported files and the original packages of patched games are kept here.",
-		"Open the folder with the extracted Xbox 360 files of Iron Man, the one with Default.xex and IronMan.pkg in it.",
-		"Or open a single .pkg file, change what is in it and save a copy. The file you open stays as it is.",
-		"Change single textures, models, scripts, texts, settings and music, then pack them into one small patch. Installing a patch only replaces the objects in it. The original packages can always be put back."} {
-		mid.Top(g.para(mid, s, g.th.Dim), g.n(22))
+	pad := min(g.n(28), r.W/24)
+	r = r.Inset(pad)
+	if r.H >= g.n(305) {
+		folder := r.Top(g.n(84), g.n(22))
+		g.surface(folder, 10, g.th.Panel)
+		g.surface(folder.Left(g.n(3), 0).Pad(0, g.n(9)), 2, g.th.Accent)
+		folder = folder.Pad(g.n(14), g.n(10))
+		g.labelIn(g.bold, folder.Top(g.n(18), 0), "WORKING FOLDER", g.th.Accent, left, 11)
+		path := folder.Top(g.n(25), 0)
+		g.labelIn(g.bold, path, g.app.cfg.Working, g.th.Text, left, 14)
+		g.tooltip(path, g.app.cfg.Working)
+		g.label(folder, "Edits, exports, patches and original package backups", g.th.Dim, left)
 	}
-
-	right = right.Inset(g.n(14))
-	g.labelIn(g.sans, right.Top(g.n(30), g.n(8)), "Open recent", g.th.Dim, left, 14)
-	l := g.app.recents()
-	if len(l) == 0 {
-		g.label(right.Top(g.n(24), 0), "Nothing yet", g.th.Dim, left)
+	head := r.Top(g.n(34), g.n(14))
+	search := head.Right(min(g.n(338), head.W/2), g.n(10))
+	if changed, _ := g.input(search, "find recent", &g.recentQuery, field{hint: "Search recent names or paths"}); changed {
+		g.scroll["recent files"] = 0
 	}
-	for i, x := range l {
-		row := right.Top(g.n(46), g.n(2))
-		if row.H < g.n(46) {
-			break
+	items := g.app.recents()
+	query := strings.ToLower(strings.TrimSpace(g.recentQuery))
+	matches := items[:0]
+	for _, x := range items {
+		if strings.Contains(strings.ToLower(x.Path), query) {
+			matches = append(matches, x)
 		}
-		id := "recent/" + itoa(i)
-		in := row.Pad(g.n(8), g.n(4))
-		del := in.Right(g.n(26), g.n(4))
-		pin := in.Right(g.n(26), g.n(8))
-		if g.iconButton(del.Pad(0, g.n(6)), id+"/remove", "Remove from this list", g.cross) {
-			g.after = append(g.after, func() { g.setRecent(x.Path, false, true) })
-			continue
-		}
-		tip := "Pin"
-		if x.Pinned {
-			tip = "Unpin"
-		}
-		if g.iconButton(pin.Pad(0, g.n(6)), id+"/pin", tip, func(r Rect, c Color) {
-			if x.Pinned {
-				c = g.th.Accent
+	}
+	g.labelIn(g.bold, head, "Recent ("+itoa(len(matches))+")", g.th.Text, left, 18)
+	g.surface(r, 10, g.th.Panel)
+	if len(matches) == 0 {
+		if query != "" {
+			g.empty(r, "No matching paths. Try a shorter search.")
+		} else if r.W >= g.n(520) && r.H >= g.n(250) {
+			guide := r.Inset(g.n(22))
+			g.labelIn(g.bold, guide.Top(g.n(28), g.n(12)), "Getting started", g.th.Text, left, 17)
+			for _, action := range [][2]string{
+				{"Game folder", "Choose the folder with Default.xex and IronMan.pkg to create or install patches."},
+				{"Single package", "Open one .pkg file to inspect objects and save a separate copy."},
+				{"Film", "Open an .sfd file to preview video and audio."},
+			} {
+				line := guide.Top(g.n(52), 0)
+				g.labelIn(g.bold, line.Left(g.n(110), g.n(10)), action[0], g.th.Accent, left, 13)
+				line.Top(g.n(7), 0)
+				g.para(line, action[1], g.th.Dim)
 			}
-			cx, cy := float64(r.X)+float64(r.W)/2, float64(r.Y)+float64(r.H)/2
-			g.Ring(cx, cy-2*g.k, 3.6*g.k, map[bool]float64{true: 3.6, false: 1.4}[x.Pinned]*g.k, c)
-			g.Canvas.Line(cx, cy+1.6*g.k, cx, cy+6*g.k, 1.4*g.k, c)
-		}) {
-			g.after = append(g.after, func() { g.setRecent(x.Path, !x.Pinned, false) })
-			continue
+		} else {
+			g.empty(r, "Open a game folder containing Default.xex and IronMan.pkg, or open a single .pkg to edit a copy.")
 		}
-		hover, _, ok := g.press(id, row)
-		if hover {
-			g.Fill(Rect{row.X, row.Y, pin.X - row.X - g.n(4), row.H}, g.th.Hover)
-		}
-		focus := g.canFocus(id)
-		if focus {
-			g.Border(row, 1, g.th.Accent)
-			ok = ok || g.in.Key == KeyEnter
-		}
-		if ok {
-			g.after = append(g.after, func() { g.openRecent(x.Path) })
-		}
-		g.logo(in.Left(g.n(26), g.n(10)))
-		d := time.UnixMilli(x.Time).Format("02/01/2006 15:04")
-		g.label(in.Right(g.width(d), g.n(8)), d, g.th.Dim, left)
-		g.label(in.Top(in.H/2, 0), filepath.Base(x.Path), g.th.Text, left)
-		g.label(in, filepath.Dir(x.Path), g.th.Dim, left)
+		return
 	}
+	g.area(r, "recent files", func(view Rect) int {
+		step := g.n(60)
+		for i, x := range matches {
+			row := Rect{view.X, view.Y + i*step, view.W, step}
+			if row.And(r).H == 0 {
+				continue
+			}
+			g.recentRow(row, i, x)
+		}
+		return len(matches) * step
+	})
+}
+
+func (g *Gui) recentRow(row Rect, i int, x Recent) {
+	id := "recent/" + itoa(i)
+	in := row.Pad(g.n(8), g.n(4))
+	del := in.Right(g.n(26), g.n(4))
+	pin := in.Right(g.n(26), g.n(8))
+	if g.iconButton(del.Pad(0, g.n(12)), id+"/remove", "Remove from this list", g.cross) {
+		g.after = append(g.after, func() { g.setRecent(x.Path, false, true) })
+		return
+	}
+	tip := "Pin"
+	if x.Pinned {
+		tip = "Unpin"
+	}
+	if g.iconButton(pin.Pad(0, g.n(12)), id+"/pin", tip, func(r Rect, c Color) {
+		if x.Pinned {
+			c = g.th.Accent
+		}
+		cx, cy := float64(r.X)+float64(r.W)/2, float64(r.Y)+float64(r.H)/2
+		g.Ring(cx, cy-2*g.k, 3.6*g.k, map[bool]float64{true: 3.6, false: 1.4}[x.Pinned]*g.k, c)
+		g.Canvas.Line(cx, cy+1.6*g.k, cx, cy+6*g.k, 1.4*g.k, c)
+	}) {
+		g.after = append(g.after, func() { g.setRecent(x.Path, !x.Pinned, false) })
+		return
+	}
+	hover, _, ok := g.press(id, Rect{row.X, row.Y, pin.X - row.X, row.H})
+	if hover {
+		g.surface(Rect{row.X, row.Y, pin.X - row.X - g.n(4), row.H}, 8, g.th.Hover)
+	}
+	focus := g.canFocus(id)
+	if focus {
+		g.rim(row, 7, g.th.Accent)
+		ok = ok || g.in.Key == KeyEnter
+	}
+	if ok {
+		g.after = append(g.after, func() { g.openRecent(x.Path) })
+	}
+	g.tooltip(in, x.Path)
+	in.Left(g.n(6), 0)
+	if in.W > g.n(330) {
+		kind := "GAME"
+		if isPackage(x.Path) {
+			kind = "PKG"
+		}
+		tag := in.Left(g.n(54), g.n(12)).Pad(0, g.n(14))
+		g.surface(tag, 5, g.th.Panel2)
+		g.labelIn(g.bold, tag, kind, g.th.Accent, center, 11)
+	}
+	if in.W > g.n(300) {
+		d := time.UnixMilli(x.Time).Format("02 Jan 2006  15:04")
+		g.label(in.Right(g.width(d), g.n(12)), d, g.th.Dim, left)
+	}
+	g.labelIn(g.bold, in.Top(in.H/2, 0), filepath.Base(x.Path), g.th.Text, left, 14)
+	g.label(in, filepath.Dir(x.Path), g.th.Dim, left)
+	g.Fill(row.Bottom(1, 0), g.th.Line)
 }
 
 func (g *Gui) setRecent(path string, pin, remove bool) {
@@ -565,6 +642,9 @@ func (g *Gui) setRecent(path string, pin, remove bool) {
 		l = append(l, r)
 	}
 	g.app.cfg.Recent = l
+	if pin {
+		g.scroll["recent files"] = 0
+	}
 	g.fail(g.app.save())
 }
 
@@ -716,7 +796,7 @@ func (g *Gui) jump(p *Package, o *Object) {
 func (g *Gui) drawPackageList(all *Rect) {
 	s, a, th := &g.pk, g.app, &g.th
 	gap := g.n(8)
-	one := g.box(all.Left(max(g.n(260), all.W*24/100), g.n(10)))
+	one := g.splitPane(all, "files", &g.panes.packages, 22, 250, 710)
 	row := g.n(28)
 	again := false
 	c, _ := g.input(one.Top(row, gap), "find package", &s.file, field{hint: "Search package name"})
@@ -798,6 +878,7 @@ func (g *Gui) drawPackageList(all *Rect) {
 			f = g.bold
 		}
 		g.labelIn(f, in, x.name, th.Text, left, fontSize)
+		g.tooltip(in, x.name)
 	}); i >= 0 && s.rows[i].p != nil && s.rows[i].p != s.p {
 		p := s.rows[i].p
 		g.after = append(g.after, func() { g.leave(func() { g.panel = nil; s.choosePackage(g, p) }) })
@@ -808,10 +889,13 @@ func (g *Gui) drawPackageList(all *Rect) {
 func (g *Gui) drawPackages(r Rect) {
 	s, a, th := &g.pk, g.app, &g.th
 	gap := g.n(8)
+	var two Rect
 	if a.single == "" {
 		g.drawPackageList(&r)
+		two = g.splitPane(&r, "object list", &g.panes.objects, 33, 250, 450)
+	} else {
+		two = g.splitPane(&r, "single list", &g.panes.single, 29, 250, 450)
 	}
-	two := g.box(r.Left(max(g.n(250), r.W*24/90), g.n(10)))
 	if s.p == nil {
 		g.empty(two, "Select a package")
 	} else {
@@ -823,11 +907,12 @@ func (g *Gui) drawPackages(r Rect) {
 			g.after = append(g.after, func() { g.saveCopy(p) })
 		}
 		t := two.Top(g.n(32), gap)
-		g.Border(t, 1, th.Line2)
+		g.rim(t, 6, th.Line2)
 		t = t.Pad(g.n(8), 0)
 		z := sizeText(s.p.FileSize)
 		g.labelIn(g.sans, t.Right(g.width(z), g.n(8)), z, th.Dim, right, 12)
 		g.labelIn(g.sans, t, s.p.Name, th.Text, left, 14)
+		g.tooltip(t, s.p.Name)
 		names := []string{fmt.Sprintf("Objects (%d)", len(s.p.Objects)), fmt.Sprintf("Imports (%d)", len(s.p.Imports)),
 			fmt.Sprintf("Sections (%d)", len(s.p.Sections))}
 		if g.width(strings.Join(names, ""))+g.n(20) > two.W {
@@ -906,7 +991,11 @@ func (g *Gui) nameKind(r Rect, o *Object, edited bool) {
 		n = "(no name)"
 	}
 	size := g.size(fontSize)
-	w := min(int(f.Width(n, size))+1, r.W-g.width(k)-g.n(8))
+	w := int(f.Width(n, size)) + 1
+	if w+g.width(k)+g.n(8) > r.W {
+		g.labelIn(f, r, n, g.th.Text, left, fontSize)
+		return
+	}
 	g.labelIn(f, r.Left(max(w, r.W/3), g.n(8)), n, g.th.Text, left, fontSize)
 	g.labelIn(g.sans, r, k, mixColor(g.th.Panel, g.th.Dim, .8), left, 12)
 }
@@ -971,6 +1060,7 @@ type assetPage struct {
 	pkgs      []*Package
 	hide      bool
 	at        Asset
+	split     float64 // Fraction of available width, or zero for automatic sizing.
 }
 
 func (g *Gui) assetPage(n int) *assetPage {
@@ -1011,10 +1101,63 @@ func (s *assetPage) fill(n int) {
 	}
 }
 
+func (g *Gui) assetBrowser(r *Rect, s *assetPage, id string) Rect {
+	auto := 36
+	switch g.page {
+	case pageMeshes:
+		auto = 30
+	case pageMaterials:
+		auto = 40
+	}
+	return g.splitPane(r, id, &s.split, auto, 322, 480)
+}
+
+// splitPane takes the left panel from r. Save only deliberate changes, so a
+// temporary resize or DPI clamp does not overwrite the user's preferred width.
+func (g *Gui) splitPane(r *Rect, id string, fraction *float64, auto, leftMin, rightMin int) Rect {
+	gap := g.n(10)
+	room := max(1, r.W-gap)
+	lo := min(g.n(leftMin), room/2)
+	hi := max(lo, room-g.n(rightMin))
+	width := func() int {
+		w := room * auto / 100
+		if *fraction > 0 {
+			w = int(float64(room) * (*fraction) + .5)
+		}
+		return max(lo, min(hi, w))
+	}
+	w := width()
+	grip := Rect{r.X + w, r.Y, gap, r.H}
+	hover, held, _ := g.press(id+"/split", grip)
+	if hover || held {
+		g.cursor = CursorResizeX
+		g.tooltip(grip, "Drag to resize. Double-click to reset this divider.")
+	}
+	if held && g.in.Down {
+		g.drag[0] = float64(g.in.X - grip.X)
+		if g.in.Double {
+			*fraction = 0
+			g.drag[0] = -1
+		}
+	} else if held && g.drag[0] >= 0 && (g.in.Held || g.in.Up) && g.in.X != -10000 {
+		at := g.in.X - r.X - int(g.drag[0])
+		*fraction = float64(max(lo, min(hi, at))) / float64(room)
+	}
+	w = width()
+	grip.X = r.X + w
+	line := grip.Pad((gap-g.n(2))/2, 0)
+	if hover || held {
+		g.Fill(line, g.th.Accent)
+	} else {
+		g.surface(line.Pad(0, max(0, (line.H-g.n(42))/2)), 2, g.th.Dim)
+	}
+	return g.box(r.Left(w, gap))
+}
+
 func (g *Gui) drawAssets(r Rect) {
 	s, k, th := g.assetPage(g.page), assetKinds[g.page], &g.th
 	id := "assets" + itoa(g.page)
-	l := g.box(r.Left(max(g.n(340), r.W*36/100), g.n(10)))
+	l := g.assetBrowser(&r, s, id)
 	top := l.Top(g.n(28), g.n(8))
 	names := []string{"All packages"}
 	now := names[0]
@@ -1024,7 +1167,7 @@ func (g *Gui) drawAssets(r Rect) {
 			now = p.Name
 		}
 	}
-	if i := g.choose(top.Right(g.n(180), g.n(8)), id+"/package", now, names); i >= 0 {
+	if i := g.choose(top.Right(min(g.n(180), top.W*44/100), g.n(8)), id+"/package", now, names); i >= 0 {
 		s.pkg = nil
 		if i > 0 {
 			s.pkg = s.pkgs[i-1]
@@ -1039,10 +1182,14 @@ func (g *Gui) drawAssets(r Rect) {
 	if g.page == pageTextures {
 		on, hit := g.check(l.Top(g.n(22), g.n(6)), "light maps", "Hide baked light maps", s.hide)
 		if s.hide = on; hit {
+			g.scroll[id] = 0
 			s.fill(g.page)
 		}
 	}
-	low := l.Bottom(g.n(30), g.n(8))
+	var low Rect
+	if len(k.formats) > 0 {
+		low = l.Bottom(g.n(30), g.n(8))
+	}
 	for i := len(k.formats) - 1; i >= 0; i-- {
 		f := k.formats[i]
 		t := "Export " + strings.ToUpper(f)
@@ -1066,11 +1213,17 @@ func (g *Gui) drawAssets(r Rect) {
 			}
 		}
 	}
-	t := fmt.Sprintf("%d %s", len(s.rows), k.word)
+	// Keep the count visible even when the export buttons use the full width.
+	head := l.Top(g.n(26), 0)
 	if len(s.sel) > 0 {
-		t += fmt.Sprintf(", %d selected", len(s.sel))
+		total := fmt.Sprintf("%d selected", len(s.sel))
+		g.label(head.Right(g.width(total)+g.n(4), g.n(6)), total, th.Accent, right)
 	}
-	g.label(low, t, th.Dim, left)
+	word := k.word
+	if len(s.rows) == 1 && g.page != pageSettings {
+		word = strings.TrimSuffix(word, "s")
+	}
+	g.labelIn(g.bold, head, fmt.Sprintf("%d %s", len(s.rows), word), th.Text, left, 13)
 	sel := -1
 	for i, x := range s.rows {
 		if x == s.at {
@@ -1078,8 +1231,21 @@ func (g *Gui) drawAssets(r Rect) {
 			break
 		}
 	}
-	if i, _ := g.list(l, id, len(s.rows), g.n(23), sel, func(i int, r Rect) {
+	showPackage := s.pkg == nil && len(s.pkgs) > 1
+	stack := showPackage && g.page == pageMaterials
+	height := g.n(23)
+	if stack {
+		height = g.n(42)
+	}
+	if len(s.rows) == 0 {
+		g.empty(l, "No matches. Check the search and package filter.")
+	}
+	if i, _ := g.list(l, id, len(s.rows), height, sel, func(i int, r Rect) {
 		x := s.rows[i]
+		if i == sel {
+			marker := r
+			g.Fill(marker.Left(g.n(3), 0), th.Accent)
+		}
 		in := r.Pad(g.n(6), 0)
 		if len(k.formats) > 0 {
 			box := in.Left(g.n(15), g.n(8))
@@ -1091,8 +1257,16 @@ func (g *Gui) drawAssets(r Rect) {
 				}
 			}
 		}
-		n := strings.TrimSuffix(x.P.Name, filepath.Ext(x.P.Name))
-		g.labelIn(g.sans, in.Right(min(int(g.sans.Width(n, g.size(12)))+1, in.W/2), g.n(8)), n, th.Dim, right, 12)
+		if showPackage {
+			n := strings.TrimSuffix(x.P.Name, filepath.Ext(x.P.Name))
+			if stack {
+				sub := in.Bottom(g.n(19), 0)
+				g.labelIn(g.sans, sub, n, th.Dim, left, 12)
+			} else {
+				source := in.Right(min(g.n(132), in.W/3), g.n(8))
+				g.labelIn(g.sans, source, n, th.Dim, right, 12)
+			}
+		}
 		if g.page == pageSettings {
 			g.nameKind(in, x.O, g.app.edited(x.P, x.O))
 		} else {
@@ -1102,7 +1276,7 @@ func (g *Gui) drawAssets(r Rect) {
 			}
 			g.labelIn(f, in, x.O.Name, th.Text, left, fontSize)
 		}
-		g.tooltip(r, x.O.Name+"\n"+x.P.Name)
+		g.tooltip(r, x.O.Name+"\n"+x.O.KindName()+" · "+x.P.Name)
 	}); i >= 0 && s.rows[i] != s.at {
 		x := s.rows[i]
 		g.after = append(g.after, func() { g.leave(func() { s.at = x; g.openPanel(x.P, x.O, "") }) })
@@ -1116,7 +1290,7 @@ func (g *Gui) drawAssets(r Rect) {
 				}
 			})
 		}
-		g.empty(b, "Select something in the list")
+		g.empty(b, "Select an item in "+pageNames[g.page]+" to inspect it.")
 	} else {
 		g.panel.draw(b)
 	}

@@ -145,7 +145,7 @@ func (g *Gui) drawSounds(r Rect) {
 	if !s.ready {
 		s.load(g)
 	}
-	l := g.box(r.Left(max(g.n(270), r.W*26/100), g.n(10)))
+	l := g.splitPane(&r, "sound list", &g.panes.sounds, 26, 270, 570)
 	if c, _ := g.input(l.Top(g.n(28), g.n(8)), "search sounds", &s.q, field{hint: "Search banks and sounds"}); c {
 		s.filter(g)
 	}
@@ -173,6 +173,7 @@ func (g *Gui) drawSounds(r Rect) {
 			f = g.bold
 		}
 		g.labelIn(f, in, x.name, th.Text, left, fontSize)
+		g.tooltip(in, x.name)
 	}); i >= 0 && s.rows[i].b != nil && s.rows[i].name != s.bank {
 		s.bank, s.cur = s.rows[i].name, nil
 		g.player.Pause()
@@ -190,7 +191,7 @@ func (g *Gui) drawSounds(r Rect) {
 		return
 	}
 	t := b.Top(g.n(32), g.n(8))
-	g.Border(t, 1, th.Line2)
+	g.rim(t, 6, th.Line2)
 	t = t.Pad(g.n(8), 0)
 	n := itoa(len(s.sounds)) + " sounds"
 	g.label(t.Right(g.width(n), g.n(8)), n, th.Dim, right)
@@ -238,8 +239,8 @@ func (g *Gui) drawDeck(r Rect) {
 	s, th, p := &g.snd, &g.th, g.player
 	g.lift = g.H - r.Y
 	w := r.Top(g.n(120), g.n(8))
-	g.Fill(w, th.Field)
-	g.Border(w, 1, th.Line)
+	g.surface(w, 6, th.Field)
+	g.rim(w, 6, th.Line)
 	at, all := p.Place()
 	if len(s.mono) > 0 {
 		if len(s.wave) != w.W {
@@ -454,7 +455,8 @@ func (g *Gui) install() {
 
 func (g *Gui) drawMods(r Rect) {
 	a, th := g.app, &g.th
-	side := g.box(r.Right(max(g.n(300), r.W*30/100), g.n(10)))
+	b := g.splitPane(&r, "patch list", &g.panes.patches, 70, 580, 300)
+	side := g.box(r)
 	n := len(a.installed.Files)
 	s := "The game is not patched now"
 	if n > 0 {
@@ -487,7 +489,6 @@ func (g *Gui) drawMods(r Rect) {
 		g.list(side, "patched", len(l), g.n(22), -1, func(i int, r Rect) { g.label(r.Pad(g.n(6), 0), l[i], th.Text, left) })
 	}
 
-	b := g.box(r)
 	top := b.Top(g.n(30), g.n(8))
 	if g.button(top.Left(g.n(100), g.n(10)), "add mod", "Add patch", look{}) {
 		g.after = append(g.after, func() {
@@ -547,7 +548,7 @@ func (g *Gui) drawMods(r Rect) {
 				h += g.n(19) * len(objs)
 			}
 			card := r.Top(h, g.n(8))
-			g.Border(card, 1, th.Line)
+			g.rim(card, 8, th.Line)
 			in := card.Pad(g.n(12), g.n(8))
 			if on, hit := g.check(firstLine(in.Left(g.n(16), g.n(12)), g.n(24)), id, "", m.Enabled); hit {
 				m.Enabled = on

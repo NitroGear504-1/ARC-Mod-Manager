@@ -549,6 +549,7 @@ func (u *UI) editor(r Rect, id string, e *Editor) (save bool) {
 	if focus {
 		edge = mixColor(th.Line2, th.Accent, .6)
 	}
-	u.Border(r, 1, edge)
+	u.rounded(r, u.n(6), th.Panel, 1, false, true)
+	u.rim(r, 6, edge)
 	return
 }

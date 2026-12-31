@@ -189,7 +189,7 @@ func (q *panel) draw(r Rect) {
 	g, th, a := q.g, &q.g.th, q.g.app
 	edited := a.edited(q.p, q.o)
 	t := r.Top(g.n(32), g.n(4))
-	g.Border(t, 1, th.Line2)
+	g.rim(t, 6, th.Line2)
 	if g.button(t.Right(g.n(70), -1), "revert", "Revert", look{off: !edited, tip: "Put the original back"}) {
 		g.after = append(g.after, func() {
 			g.fail(a.Revert(q.p, q.o))
@@ -488,11 +488,15 @@ func (q *panel) drawTexture(r Rect) {
 }
 
 func (g *Gui) hint(r Rect, s string) {
-	w := int(g.sans.Width(s, g.size(11))) + g.n(12)
-	b := Rect{r.X + r.W - w, r.Y + r.H - g.n(20), w, g.n(20)}
-	g.FillA(b, g.th.Panel, .7)
+	if r.W < g.n(24) || r.H < g.n(36) {
+		return
+	}
+	w := min(r.W-g.n(16), int(g.sans.Width(s, g.size(11)))+g.n(12))
+	b := Rect{r.X + r.W - w - g.n(8), r.Y + r.H - g.n(28), w, g.n(20)}
+	g.rounded(b, g.n(6), g.th.Panel, .7, false, false)
 	g.labelIn(g.sans, b, s, g.th.Dim, center, 11)
-	g.Border(r, 1, g.th.Line)
+	g.rounded(r, g.n(10), g.th.Panel, 1, false, true)
+	g.rim(r, 10, g.th.Line)
 }
 
 // ---- Models ----------------------------------------------------------------------------------------------
@@ -518,6 +522,7 @@ func (q *panel) drawMesh(r Rect) {
 	}
 	g.label(row, fmt.Sprintf("%d vertices, %d triangles", verts, tris), th.Dim, left)
 
+	g.previewControls(&r, v)
 	if len(v.m.Parts) > 1 {
 		h := g.n(22)
 		wide := 0
@@ -569,7 +574,7 @@ func (q *panel) drawMesh(r Rect) {
 
 func (q *panel) parts(b Rect, h int) {
 	g, v := q.g, q.mesh
-	g.FillA(b, g.th.Panel, .85)
+	g.rounded(b, g.n(7), g.th.Panel, .85, false, false)
 	g.area(b.Inset(g.n(5)), "parts", func(r Rect) int {
 		for i, p := range v.m.Parts {
 			if on, hit := g.check(r.Top(h, 0), "part/"+itoa(i), p.Name, !v.off[i]); hit {
@@ -998,5 +1003,77 @@ func (q *panel) askMatrix(i int) {
 				g.input(Rect{row.X + row.W*k/4, row.Y, row.W/4 - g.n(6), row.H}, fmt.Sprintf("matrix/%d", 4*y+k), &text[4*y+k], field{})
 			}
 		}
+	}})
+}
+
+// previewControls shares the look across models, leaving the camera per model.
+func (g *Gui) previewControls(r *Rect, v *MeshView) {
+	p := &g.viewport
+	if p.light == 0 {
+		*p = defaultPreview()
+	}
+	row := r.Top(g.n(28), g.n(8))
+	controls := row
+	if row.W < g.n(410) {
+		controls = r.Top(g.n(28), g.n(6))
+	} else {
+		controls = row.Right(g.n(264), g.n(14))
+	}
+	if g.button(controls.Right(g.n(62), g.n(8)), "preview/reset", "Reset", look{tip: "Reset lighting, background and grid. Keep the camera."}) {
+		*p = defaultPreview()
+	}
+	p.grid, _ = g.check(controls.Right(g.n(58), g.n(6)), "preview/grid", "Grid", p.grid)
+	if g.button(controls, "preview/bg", "Background", look{left: true, tip: "Choose a preset or enter a hex color"}) {
+		g.after = append(g.after, g.backgroundDialog)
+	}
+	swatch := controls.Right(g.n(28), 0).Inset(g.n(5))
+	g.surface(swatch, 4, p.background)
+	g.rim(swatch, 4, g.th.Dim)
+	g.label(row.Left(g.n(36), g.n(6)), "Light", g.th.Text, left)
+	value := row.Right(g.n(44), g.n(6))
+	level := g.slider(row.Pad(g.n(3), 0), "preview/light", float64(p.light-50)/200)
+	p.light = 50 + int(math.Round(level*200))
+	g.label(value, fmt.Sprintf("%d%%", p.light), g.th.Accent, right)
+	g.tooltip(row, "50% to 250%. Original lighting at 100%.")
+	v.setPreview(*p)
+}
+
+func previewColor(text string) (Color, bool) {
+	t := strings.TrimPrefix(strings.TrimSpace(text), "#")
+	n, err := strconv.ParseUint(t, 16, 24)
+	return Color(n), len(t) == 6 && err == nil
+}
+
+func (g *Gui) backgroundDialog() {
+	text := fmt.Sprintf("#%06X", g.viewport.background)
+	g.show(&dialog{title: "Viewport background", w: g.n(390), h: g.n(238), draw: func(r Rect) {
+		row := r.Top(g.n(36), g.n(14))
+		presets := [...]Color{0x000000, 0x12141a, 0x203449, 0x555963, 0x888888, 0xc8d0da, 0xf5f5f5}
+		for i, c := range presets {
+			label := fmt.Sprintf("#%06X", c)
+			b := row.Left((row.W-g.n(8)*(len(presets)-1-i))/(len(presets)-i), g.n(8))
+			if g.button(b, "preview/color/"+itoa(i), "", look{tip: label}) {
+				text = label
+				g.setFocus("")
+			}
+			g.surface(b.Inset(g.n(4)), 4, c)
+		}
+		line := r.Top(g.n(30), g.n(5))
+		g.label(line.Left(g.n(70), g.n(8)), "Hex color", g.th.Text, left)
+		chip := line.Right(g.n(42), g.n(8))
+		_, enter := g.input(line, "preview/hex", &text, field{})
+		col, valid := previewColor(text)
+		var apply func()
+		if valid {
+			g.surface(chip, 5, col)
+			g.rim(chip, 5, g.th.Line2)
+			apply = func() { g.viewport.background = col; g.closeDialog() }
+			if enter {
+				g.after = append(g.after, apply)
+			}
+		} else {
+			g.label(r.Top(g.n(22), 0), "Use six hex digits, for example #203449.", g.th.Bad, left)
+		}
+		g.buttons(&r, "Cancel", g.closeDialog, "*Apply", apply)
 	}})
 }

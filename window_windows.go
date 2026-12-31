@@ -186,7 +186,7 @@ type window struct {
 	later    bool // Something came during a step.
 	high     uint16
 	tracking bool
-	cursors  [3]uintptr
+	cursors  [4]uintptr
 	light    bool
 	dead     bool
 	crashes  int
@@ -242,7 +242,7 @@ func run() {
 	w.g = NewGui(app, u, &Player{open: openWave})
 
 	inst, _, _ := pGetModuleHandle.Call(0)
-	for i, id := range []uintptr{32512, 32513, 32649} { // Arrow, text and hand.
+	for i, id := range []uintptr{32512, 32513, 32649, 32644} { // Arrow, text, hand and horizontal resize.
 		w.cursors[i], _, _ = pLoadCursor.Call(0, id)
 	}
 	icon, _, _ := pLoadIcon.Call(inst, 1)

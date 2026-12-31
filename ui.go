@@ -54,6 +54,7 @@ const (
 	CursorArrow Cursor = iota
 	CursorText
 	CursorHand
+	CursorResizeX
 )
 
 // Input is what happened since the last picture.
@@ -74,6 +75,7 @@ type Theme struct {
 }
 
 var themes = map[string]Theme{
+	"arc":   {0x080f18, 0x101d2b, 0x172a3d, 0x253b50, 0x39576e, 0xf0f7fc, 0xa2b9cb, 0x18415a, 0x1a3146, 0x66e4ff, 0xffc36b, 0xff8282, 0x0b1521, false},
 	"black": {0x000000, 0x0c0c0c, 0x161616, 0x2b2b2b, 0x4a4a4a, 0xffffff, 0x8f8f8f, 0x3a3a3a, 0x1c1c1c, 0x6fe3ff, 0xffb454, 0xff6b6b, 0x000000, false},
 	"dark":  {0x1b1d21, 0x23262b, 0x2b2f35, 0x3a3f47, 0x565d68, 0xeceff4, 0x9aa3af, 0x3d4653, 0x2f343c, 0x6fe3ff, 0xffb454, 0xff6b6b, 0x17191d, false},
 	"light": {0xf3f4f6, 0xffffff, 0xe9ebef, 0xd0d4da, 0xa3aab5, 0x15181d, 0x5e6673, 0xcfe3f5, 0xe6ebf1, 0x0077a8, 0xa65b00, 0xc02626, 0xffffff, true},
@@ -349,8 +351,8 @@ func (u *UI) button(r Rect, id, text string, l look) bool {
 	if l.off {
 		u.note(id, r)
 		if !l.plain {
-			u.Fill(r, th.Panel2)
-			u.Border(r, 1, mixColor(th.Panel2, th.Line2, .5))
+			u.surface(r, 6, th.Panel2)
+			u.rim(r, 6, mixColor(th.Panel2, th.Line2, .5))
 		}
 		u.label(r.Pad(u.n(8), 0), text, mixColor(th.Panel2, th.Dim, .7), center)
 		return false
@@ -384,8 +386,8 @@ func (u *UI) button(r Rect, id, text string, l look) bool {
 		col = l.color
 	}
 	if !l.plain || hover || l.on || focus {
-		u.Fill(r, bg)
-		u.Border(r, 1, edge)
+		u.surface(r, 6, bg)
+		u.rim(r, 6, edge)
 	}
 	pad := u.n(8)
 	if l.size != 0 && l.size < fontSize {
@@ -443,7 +445,7 @@ func (u *UI) check(r Rect, id, text string, on bool) (bool, bool) {
 		edge = u.th.Accent
 	}
 	if on {
-		u.Fill(b, u.th.Accent)
+		u.surface(b, 3, u.th.Accent)
 		x, y, z := float64(b.X), float64(b.Y), float64(s)
 		c := Color(0)
 		if u.th.Light {
@@ -452,8 +454,8 @@ func (u *UI) check(r Rect, id, text string, on bool) (bool, bool) {
 		u.Canvas.Line(x+z*.24, y+z*.52, x+z*.43, y+z*.72, 1.8*u.k, c)
 		u.Canvas.Line(x+z*.43, y+z*.72, x+z*.78, y+z*.28, 1.8*u.k, c)
 	} else {
-		u.Fill(b, u.th.Field)
-		u.Border(b, 1, edge)
+		u.surface(b, 3, u.th.Field)
+		u.rim(b, 3, edge)
 	}
 	if text != "" {
 		u.label(Rect{b.X + s + u.n(8), r.Y, r.W - s - u.n(8), r.H}, text, u.th.Text, left)
@@ -492,7 +494,7 @@ func (u *UI) tabs(r Rect, id string, items []string, now int) int {
 		t := Rect{x, r.Y + u.n(3), w, r.H - u.n(3)}
 		if i == now {
 			t.Y, t.H = r.Y, r.H
-			u.Fill(t, u.th.Panel2)
+			u.surface(t, 5, u.th.Panel2)
 		}
 		hover, _, clicked := u.press(id+"/"+s, t)
 		focus := u.canFocus(id + "/" + s)
@@ -500,19 +502,18 @@ func (u *UI) tabs(r Rect, id string, items []string, now int) int {
 			now = i
 		}
 		if hover && i != now {
-			u.Fill(t, u.th.Hover)
+			u.surface(t, 5, u.th.Hover)
 		}
-		e := u.th.Line
+		col := u.th.Text
 		if i == now {
-			e = u.th.Line2
+			col = u.th.Accent
+			bar := t
+			u.Fill(bar.Bottom(u.n(2), 0), col)
 		}
 		if focus {
-			e = u.th.Accent
+			u.rim(t, 5, u.th.Accent)
 		}
-		u.Fill(Rect{t.X, t.Y, t.W, 1}, e)
-		u.Fill(Rect{t.X, t.Y, 1, t.H}, e)
-		u.Fill(Rect{t.X + t.W - 1, t.Y, 1, t.H}, e)
-		u.label(t, s, u.th.Text, center)
+		u.label(t, s, col, center)
 		x += w - 1
 	}
 	return now
@@ -564,8 +565,8 @@ func (u *UI) drawMenu() {
 		u.in.Down = false
 		return
 	}
-	u.Fill(m.r, u.th.Panel)
-	u.Border(m.r, 1, u.th.Line2)
+	u.surface(m.r, 6, u.th.Panel)
+	u.rim(m.r, 6, u.th.Line2)
 	if c, _ := u.list(m.r, "menu", len(m.items), u.n(24), m.at, func(i int, r Rect) {
 		u.label(r.Pad(u.n(8), 0), m.items[i], u.th.Text, left)
 	}); c >= 0 {
@@ -627,7 +628,7 @@ func (u *UI) scrollbar(r Rect, id string, total, view int, at float64) float64 {
 	if hover || held {
 		c = u.th.Dim
 	}
-	u.Fill(Rect{r.X + u.n(2), r.Y + int(at/limit*float64(r.H-h)), r.W - u.n(4), h}, c)
+	u.surface(Rect{r.X + u.n(2), r.Y + int(at/limit*float64(r.H-h)), r.W - u.n(4), h}, 4, c)
 	return at
 }
 
@@ -696,9 +697,13 @@ func (u *UI) list(r Rect, id string, n, h, sel int, draw func(i int, r Rect)) (i
 	for i := first; i < n && i*h-int(at) < in.H; i++ {
 		l := Rect{rows.X, rows.Y + i*h - int(at), rows.W, h}
 		if i == sel {
-			u.Fill(l, u.th.Sel)
+			u.surface(l, 4, u.th.Sel)
+			if id == "packages" || id == "objects" {
+				marker := l
+				u.Fill(marker.Left(u.n(3), 0), u.th.Accent)
+			}
 		} else if u.over(l) && u.active == "" {
-			u.Fill(l, u.th.Hover)
+			u.surface(l, 4, u.th.Hover)
 		}
 		draw(i, l)
 		// What the line drew comes first, so that buttons in it work.
@@ -714,7 +719,7 @@ func (u *UI) list(r Rect, id string, n, h, sel int, draw func(i int, r Rect)) (i
 		if focus {
 			e = mixColor(u.th.Line2, u.th.Accent, .6)
 		}
-		u.Border(r, 1, e)
+		u.rim(r, 6, e)
 	}
 	return pick, click
 }
@@ -800,8 +805,8 @@ func (u *UI) input(r Rect, id string, text *string, f field) (changed, enter boo
 	focus := u.canFocus(id)
 	e := &u.ed
 	if !focus || e.id != id {
-		u.Fill(r, th.Field)
-		u.Border(r, 1, th.Line2)
+		u.surface(r, 6, th.Field)
+		u.rim(r, 6, th.Line2)
 		if *text == "" {
 			u.labelIn(face, in, f.hint, th.Dim, left, fontSize)
 		} else {
@@ -959,8 +964,8 @@ func (u *UI) input(r Rect, id string, text *string, f field) (changed, enter boo
 	if face.Width(e.text, size) < float64(in.W) {
 		e.scroll = 0
 	}
-	u.Fill(r, th.Field)
-	u.Border(r, 1, th.Accent)
+	u.surface(r, 6, th.Field)
+	u.rim(r, 6, th.Accent)
 	un := u.Clip(in)
 	x := float64(in.X) - e.scroll
 	if a, b := min(e.caret, e.mark), max(e.caret, e.mark); a != b {
@@ -1057,8 +1062,8 @@ func (u *UI) drawDialogs() {
 		u.FillA(Rect{0, 0, u.W, u.H}, 0, .6)
 		w, h := min(d.w, u.W-u.n(20)), min(d.h, u.H-u.n(20))
 		r := Rect{(u.W - w) / 2, (u.H - h) / 2, w, h}
-		u.Fill(r, u.th.Panel)
-		u.Border(r, 1, u.th.Line2)
+		u.surface(r, 10, u.th.Panel)
+		u.rim(r, 10, u.th.Line2)
 		in := r.Inset(u.n(16))
 		u.labelIn(u.bold, in.Top(u.n(22), u.n(12)), d.title, u.th.Text, left, 15)
 		d.draw(in)
@@ -1103,9 +1108,9 @@ func (u *UI) drawToasts() {
 		if t.bad {
 			c = u.th.Bad
 		}
-		u.Fill(r, u.th.Panel2)
-		u.Border(r, 1, u.th.Line2)
-		u.Fill(Rect{r.X, r.Y, u.n(3), r.H}, c)
+		u.surface(r, 6, u.th.Panel2)
+		u.rim(r, 6, u.th.Line2)
+		u.surface(Rect{r.X, r.Y + u.n(6), u.n(3), r.H - u.n(12)}, 2, c)
 		u.para(Rect{r.X + u.n(14), r.Y + u.n(9), in, h}, t.text, u.th.Text)
 		x := Rect{r.X + r.W - u.n(26), r.Y + u.n(8), u.n(20), u.n(20)}
 		u.cross(x, u.th.Dim)
@@ -1141,8 +1146,8 @@ func (u *UI) drawTip() {
 	if r.Y+r.H > u.H {
 		r.Y = u.in.Y - r.H - u.n(6)
 	}
-	u.Fill(r, u.th.Panel2)
-	u.Border(r, 1, u.th.Line2)
+	u.surface(r, 6, u.th.Panel2)
+	u.rim(r, 6, u.th.Line2)
 	for i, s := range l {
 		u.label(Rect{r.X + u.n(8), r.Y + u.n(4) + i*u.n(19), w + u.n(4), u.n(19)}, s, u.th.Text, left)
 	}
@@ -1218,3 +1223,11 @@ func (u *UI) Frame(in Input, draw func()) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func (u *UI) surface(r Rect, radius int, col Color) {
+	u.rounded(r, u.n(radius), col, 1, false, false)
+}
+
+func (u *UI) rim(r Rect, radius int, col Color) {
+	u.rounded(r, u.n(radius), col, 1, true, false)
+}

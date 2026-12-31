@@ -1003,3 +1003,225 @@ func BenchmarkFrame(b *testing.B) {
 		}
 	})
 }
+
+// TestRecentWorkspace uses synthetic paths. No extracted game is required.
+func TestRecentWorkspace(t *testing.T) {
+	for _, layout := range []struct {
+		w, h int
+		dpi  float64
+	}{
+		{1366, 700, 1},
+		{1024, 600, 1.25},
+		{1280, 640, 1.5},
+	} {
+		a := NewApp(t.TempDir())
+		a.cfg.Working = "Workspace"
+		s := newScreen(t, a, layout.w, layout.h, layout.dpi)
+		for _, id := range []string{"open game", "open package", "open film", "set working", "theme", "find recent"} {
+			if s.g.seen[id].H == 0 {
+				t.Fatalf("%s missing at %dx%d", id, layout.w, layout.h)
+			}
+		}
+		s.menu("theme", "ARC theme")
+		if a.cfg.Theme != "arc" {
+			t.Fatal("theme did not change")
+		}
+		s.shot("arc-home-" + itoa(layout.w))
+		for i := 0; i < 24; i++ {
+			path := filepath.Join("Demo", "Suit"+itoa(i)+".pkg")
+			a.cfg.Recent = append(a.cfg.Recent, Recent{Path: path, Time: int64(24 - i)})
+		}
+		s.step(Input{})
+		s.at(s.g.seen["recent/0"])
+		s.wheel(-50)
+		s.sees("Suit23.pkg")
+		s.fill("find recent", "SUIT17")
+		s.sees("Recent (1)")
+		s.sees("Suit17.pkg")
+		s.click("recent/0/pin")
+		if !a.cfg.Recent[17].Pinned {
+			t.Fatal("pin targeted the wrong entry")
+		}
+		s.fill("find recent", "missing")
+		s.sees("No matching paths")
+		s.key(KeyEscape)
+		s.sees("Recent (24)")
+		s.sees("Suit17.pkg")
+		s.shot("arc-recent-" + itoa(layout.w))
+		s.click("recent/0/remove")
+		if len(a.cfg.Recent) != 23 || a.cfg.Recent[17].Path != filepath.Join("Demo", "Suit18.pkg") {
+			t.Fatal("unexpected recent entry removed")
+		}
+	}
+}
+
+// TestAssetDivider exercises the browser without opening real game packages.
+func TestAssetDivider(t *testing.T) {
+	for _, scale := range []float64{1, 1.25, 1.5} {
+		a := NewApp(t.TempDir())
+		for _, name := range []string{"First.pkg", "Second.pkg"} {
+			p := &Package{Name: name, Objects: []*Object{
+				{Name: "Hull[Default_Material_Instance.DefaultShader]", Type: kMaterial << 16},
+				{Name: "HullModel", Type: kModel << 16},
+			}}
+			a.packages = append(a.packages, p)
+		}
+		s := newScreen(t, a, 1366, 700, scale)
+		g := s.g
+		g.home, g.page = false, pageMeshes
+		s.step(Input{})
+		mesh := "assets" + itoa(pageMeshes)
+		start := g.seen[mesh+"/split"]
+		if start.W == 0 {
+			t.Fatal("missing mesh divider")
+		}
+		s.at(start)
+		s.drag(64, 0, false)
+		moved := g.seen[mesh+"/split"]
+		if moved.X != start.X+64 {
+			t.Fatalf("mesh divider moved from %d to %d at scale %v", start.X, moved.X, scale)
+		}
+		s.click("page/Materials")
+		s.sees("2 materials")
+		s.sees("First")
+		s.sees("Second")
+		mat := "assets" + itoa(pageMaterials)
+		s.menu(mat+"/package", "Second.pkg")
+		s.sees("1 material")
+		s.fill(mat+"/search", "missing")
+		s.sees("No matches")
+		s.click("page/Meshes")
+		if g.seen[mesh+"/split"] != moved {
+			t.Fatal("tab change lost the mesh split")
+		}
+		s.at(moved)
+		s.press(true)
+		if g.seen[mesh+"/split"] != start {
+			t.Fatal("double-click did not restore automatic sizing")
+		}
+		if len(a.edits) != 0 || g.panel != nil {
+			t.Fatal("resizing opened or edited an asset")
+		}
+	}
+}
+
+func TestPreviewControls(t *testing.T) {
+	a := NewApp(t.TempDir())
+	s := newScreen(t, a, 1366, 700, 1)
+	g := s.g
+	v := NewMeshView(&Model{Parts: []*MeshPart{{
+		Positions: []float32{-1, -1, 0, 1, -1, 0, 0, 1, 0},
+		Tris:      []uint32{0, 1, 2},
+	}}})
+	g.home, g.page = false, pageMeshes
+	g.panel = &panel{g: g, p: &Package{Name: "Test.pkg"}, o: &Object{Name: "Triangle", Type: kModel << 16},
+		tabs: []string{tabPreview}, tab: tabPreview, mesh: v}
+	s.step(Input{})
+	s.click("preview/grid")
+	if v.style.grid {
+		t.Fatal("grid is still enabled")
+	}
+	s.click("preview/bg")
+	s.fill("preview/hex", "#345678")
+	s.click("dialog/Apply")
+	if v.style.background != 0x345678 || v.pix[0] != 0x345678 {
+		t.Fatal("background change did not invalidate the preview")
+	}
+	s.click("preview/bg")
+	s.click("preview/color/0")
+	s.click("dialog/Cancel")
+	if v.style.background != 0x345678 {
+		t.Fatal("cancel changed the background")
+	}
+	r := g.seen["preview/light"]
+	s.x, s.y = r.X, r.Y+r.H/2
+	s.press(false)
+	if v.style.light != 50 {
+		t.Fatal("lighting slider did not reach its minimum")
+	}
+	v.Turn(20, 10)
+	yaw, pitch := v.yaw, v.pitch
+	s.click("preview/reset")
+	if v.style != defaultPreview() || v.yaw != yaw || v.pitch != pitch || len(a.edits) > 0 {
+		t.Fatal("reset should affect only preview settings")
+	}
+}
+
+func TestPreviewLighting(t *testing.T) {
+	v := &MeshView{style: defaultPreview()}
+	n := [3]float64{0, -1, 0}
+	if v.lighting(n) <= shade(n) {
+		t.Fatal("default lighting should lift shadows")
+	}
+	v.style.light = 100
+	if v.lighting(n) != shade(n) {
+		t.Fatal("original light level changed")
+	}
+	for _, bad := range []string{"#123", "12345678", "xyzxyz", ""} {
+		if _, ok := previewColor(bad); ok {
+			t.Fatal("accepted invalid color", bad)
+		}
+	}
+}
+
+func TestRoundedCanvas(t *testing.T) {
+	c := NewCanvas(30, 20)
+	r := Rect{2, 2, 26, 16}
+	c.rounded(r, 6, 0xffffff, 1, false, false)
+	if c.Pix[2*c.W+2] != 0 || c.Pix[10*c.W+15] != 0xffffff {
+		t.Fatal("bad corner or center coverage")
+	}
+	unclip := c.Clip(Rect{10, 5, 2, 2})
+	c.rounded(r, 6, 0, 1, false, false)
+	unclip()
+	if c.Pix[5*c.W+10] != 0 || c.Pix[5*c.W+12] != 0xffffff {
+		t.Fatal("rounded fill ignored clipping")
+	}
+}
+
+func TestWorkspaceDividers(t *testing.T) {
+	for _, scale := range []float64{1, 1.25} {
+		a := NewApp(t.TempDir())
+		a.game = t.TempDir()
+		s := newScreen(t, a, 1366, 700, scale)
+		g := s.g
+		g.home = false
+		for _, tc := range []struct {
+			page int
+			id   string
+			dx   int
+		}{
+			{pagePackages, "files/split", 24},
+			{pagePackages, "object list/split", 24},
+			{pageSounds, "sound list/split", 24},
+			{pageFilms, "film list/split", 24},
+			{pageMods, "patch list/split", -24},
+			{pagePackages, "single list/split", 24},
+		} {
+			if tc.id == "single list/split" {
+				a.single = "Example.pkg"
+				a.packages = []*Package{{Name: a.single}}
+			}
+			g.page = tc.page
+			s.step(Input{})
+			start := g.seen[tc.id]
+			if start.W == 0 {
+				t.Fatalf("missing divider %s", tc.id)
+			}
+			s.at(start)
+			s.drag(tc.dx, 0, false)
+			end := g.seen[tc.id]
+			if end.X != start.X+tc.dx {
+				t.Fatalf("%s at %v scale moved from %d to %d", tc.id, scale, start.X, end.X)
+			}
+			s.at(end)
+			s.press(true)
+			if g.seen[tc.id] != start {
+				t.Fatalf("%s did not reset", tc.id)
+			}
+		}
+		if len(a.edits) != 0 || len(g.dialogs) != 0 {
+			t.Fatal("unexpected action during resize")
+		}
+	}
+}

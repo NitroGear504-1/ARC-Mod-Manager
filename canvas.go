@@ -216,3 +216,63 @@ func (c *Canvas) Checks(r Rect, n int, a, b Color) {
 		}
 	}
 }
+
+// rounded paints a fill or a one-pixel outline. Only the four small corner
+// squares need per-pixel coverage. With cut set, paint outside the radius
+// instead, so an already rendered preview can be framed without modifying it.
+func (c *Canvas) rounded(r Rect, radius int, col Color, alpha float32, outline, cut bool) {
+	if c.mute || r.W <= 0 || r.H <= 0 || r.And(c.clip).W == 0 || r.And(c.clip).H == 0 {
+		return
+	}
+	d := max(0, min(radius, r.W/2, r.H/2))
+	if d < 2 {
+		if cut {
+			return
+		}
+		if outline {
+			c.Border(r, 1, col)
+		} else if alpha == 1 {
+			c.Fill(r, col)
+		} else {
+			c.FillA(r, col, alpha)
+		}
+		return
+	}
+	if !cut {
+		if outline {
+			c.Fill(Rect{r.X + d, r.Y, r.W - 2*d, 1}, col)
+			c.Fill(Rect{r.X + d, r.Y + r.H - 1, r.W - 2*d, 1}, col)
+			c.Fill(Rect{r.X, r.Y + d, 1, r.H - 2*d}, col)
+			c.Fill(Rect{r.X + r.W - 1, r.Y + d, 1, r.H - 2*d}, col)
+		} else {
+			for _, b := range [...]Rect{r.Pad(0, d), {r.X + d, r.Y, r.W - 2*d, d}, {r.X + d, r.Y + r.H - d, r.W - 2*d, d}} {
+				if alpha == 1 {
+					c.Fill(b, col)
+				} else if v := b.And(c.clip); v.W > 0 && v.H > 0 {
+					c.FillA(v, col, alpha)
+				}
+			}
+		}
+	}
+	for y := 0; y < d; y++ {
+		dy := float64(d-y) - .5
+		for x := 0; x < d; x++ {
+			dx := float64(d-x) - .5
+			t := float32(float64(d) + .5 - math.Sqrt(dx*dx+dy*dy))
+			a := min(float32(1), max(float32(0), t))
+			if cut {
+				a = 1 - a
+			} else if outline {
+				a -= min(float32(1), max(float32(0), t-1))
+			}
+			if a > 0 {
+				x0, x1 := r.X+x, r.X+r.W-1-x
+				y0, y1 := r.Y+y, r.Y+r.H-1-y
+				c.dot(x0, y0, col, a*alpha)
+				c.dot(x1, y0, col, a*alpha)
+				c.dot(x0, y1, col, a*alpha)
+				c.dot(x1, y1, col, a*alpha)
+			}
+		}
+	}
+}

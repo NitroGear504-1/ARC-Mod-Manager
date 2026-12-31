@@ -10,6 +10,7 @@ import (
 
 // MeshView draws a model without any help of the graphics card.
 type MeshView struct {
+	style      previewOptions
 	m          *Model
 	tex        map[int]*mipTexture
 	off        []bool // Parts that are hidden.
@@ -43,7 +44,7 @@ func newMipTexture(im *image.NRGBA) *mipTexture {
 }
 
 func NewMeshView(m *Model) *MeshView {
-	v := &MeshView{m: m, tex: map[int]*mipTexture{}, off: make([]bool, len(m.Parts)), edges: make([][][2]uint32, len(m.Parts))}
+	v := &MeshView{style: defaultPreview(), m: m, tex: map[int]*mipTexture{}, off: make([]bool, len(m.Parts)), edges: make([][][2]uint32, len(m.Parts))}
 	for i := range v.lo {
 		v.lo[i], v.hi[i] = math.MaxFloat32, -math.MaxFloat32
 	}
@@ -132,7 +133,7 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 	}
 	v.fresh = true
 	for i := range v.pix {
-		v.pix[i], v.z[i] = 0x12141a, 0
+		v.pix[i], v.z[i] = uint32(v.style.background), 0
 	}
 	c := &camera{near: max(v.dist*.005, v.size*1e-4)}
 	c.r, c.u, c.b = v.axes()
@@ -141,7 +142,9 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 	}
 	c.f = float64(h) / 2 / math.Tan(.375)
 	c.cx, c.cy = float64(w)/2, float64(h)/2
-	v.grid(c)
+	if v.style.grid {
+		v.grid(c)
+	}
 
 	// The lines of the picture are shared out, and every part draws only its own.
 	type job struct {
@@ -169,7 +172,7 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 			if p.Normals != nil {
 				m := [3]float64{float64(p.Normals[3*i]), float64(p.Normals[3*i+1]), float64(p.Normals[3*i+2])}
 				if l := math.Sqrt(dot3(m, m)); l > .1 {
-					s.l = shade([3]float64{dot3(m, c.r) / l, dot3(m, c.u) / l, dot3(m, c.b) / l})
+					s.l = v.lighting([3]float64{dot3(m, c.r) / l, dot3(m, c.u) / l, dot3(m, c.b) / l})
 				}
 			}
 			seen[i] = s
@@ -188,7 +191,7 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 				if m[2] < 0 {
 					l = -l
 				}
-				s := shade([3]float64{m[0] / l, m[1] / l, m[2] / l})
+				s := v.lighting([3]float64{m[0] / l, m[1] / l, m[2] / l})
 				t[0].l, t[1].l, t[2].l = s, s, s
 			}
 			clipNear(t, c.near, func(a, b, d corner) { jobs = append(jobs, job{[3]corner{a, b, d}, tex}) })
@@ -450,13 +453,47 @@ func (v *MeshView) wires(c *camera, pi int, p *MeshPart) {
 }
 
 func (v *MeshView) grid(c *camera) {
+	bg := v.style.background
+	target := Color(0xffffff)
+	if 299*(bg>>16)+587*((bg>>8)&255)+114*(bg&255) > 128000 {
+		target = 0
+	}
+	line := uint32(mixColor(bg, target, .17))
 	st := math.Pow(10, math.Floor(math.Log10(v.size))) / 2
 	y := float64(v.lo[1])
 	mx := math.Round(float64(v.lo[0]+v.hi[0])/2/st) * st
 	mz := math.Round(float64(v.lo[2]+v.hi[2])/2/st) * st
 	for i := -10; i <= 10; i++ {
 		d := float64(i) * st
-		v.line(c, c.see([3]float64{mx - 10*st, y, mz + d}), c.see([3]float64{mx + 10*st, y, mz + d}), 0x343a45, true, 1)
-		v.line(c, c.see([3]float64{mx + d, y, mz - 10*st}), c.see([3]float64{mx + d, y, mz + 10*st}), 0x343a45, true, 1)
+		v.line(c, c.see([3]float64{mx - 10*st, y, mz + d}), c.see([3]float64{mx + 10*st, y, mz + d}), line, true, 1)
+		v.line(c, c.see([3]float64{mx + d, y, mz - 10*st}), c.see([3]float64{mx + d, y, mz + 10*st}), line, true, 1)
 	}
+}
+
+// Preview settings are independent of the package, film and hologram renderers.
+type previewOptions struct {
+	light      int
+	background Color
+	grid       bool
+}
+
+func defaultPreview() previewOptions {
+	return previewOptions{light: 150, background: 0x12141a, grid: true}
+}
+
+func (v *MeshView) setPreview(style previewOptions) {
+	if v.style != style {
+		v.style, v.fresh = style, false
+	}
+}
+
+func (v *MeshView) lighting(n [3]float64) float64 {
+	base := shade(n)
+	gain := float64(v.style.light) / 100
+	if gain <= 1 {
+		return base * gain
+	}
+	// Lift the shaded side more than the highlights. At 100% use the
+	// original result, including its directional and fill light balance.
+	return base * (1 + (gain-1)*(1-.6*min(1, base)))
 }
