@@ -405,7 +405,19 @@ func (u *UI) button(r Rect, id, text string, l look) bool {
 	if l.size == 0 {
 		l.size = fontSize
 	}
-	u.labelIn(u.sans, t, text, col, al, l.size)
+	face := u.sans
+	if l.left && !l.down {
+		switch id {
+		case "open game", "open film", "open package", "set working":
+			if l.main && u.bold.Width(text, u.size(l.size)) <= float64(t.W) {
+				face = u.bold
+			}
+			if face.Width(text, u.size(l.size)) <= float64(t.W-u.n(26)) {
+				u.symbol(t.Left(u.n(16), u.n(10)), id, col)
+			}
+		}
+	}
+	u.labelIn(face, t, text, col, al, l.size)
 	u.tooltip(r, l.tip)
 	return clicked
 }
@@ -480,18 +492,14 @@ func (u *UI) seg(r Rect, id string, items []string, now int) (int, int) {
 func (u *UI) tabs(r Rect, id string, items []string, now int) int {
 	u.Fill(Rect{r.X, r.Y + r.H - 1, r.W, 1}, u.th.Line)
 	x := r.X
-	pad, all := u.n(20), 0
-	for _, s := range items {
-		all += u.width(s)
-	}
-	room := r.W - all
-	pad = max(u.n(4), min(pad, room/max(1, len(items))))
+	page := id == "page"
+	widths, pt, icons := u.tabLayout(items, r.W, page)
 	for i, s := range items {
-		w := u.width(s) + pad
-		if all+pad*len(items) > r.W {
-			w = r.W * w / (all + pad*len(items))
-		}
+		w := widths[i]
 		t := Rect{x, r.Y + u.n(3), w, r.H - u.n(3)}
+		if page {
+			t = Rect{x, r.Y, w, r.H}
+		}
 		if i == now {
 			t.Y, t.H = r.Y, r.H
 			u.surface(t, 5, u.th.Panel2)
@@ -513,8 +521,21 @@ func (u *UI) tabs(r Rect, id string, items []string, now int) int {
 		if focus {
 			u.rim(t, 5, u.th.Accent)
 		}
-		u.label(t, s, col, center)
-		x += w - 1
+		face := u.sans
+		if page && i == now {
+			face = u.bold
+		}
+		if icons {
+			t = t.Pad(u.n(7), 0)
+			u.symbol(t.Left(u.n(16), u.n(6)), s, col)
+			u.labelIn(face, t, s, col, left, pt)
+		} else {
+			u.labelIn(face, t, s, col, center, pt)
+		}
+		x += w
+		if !page {
+			x--
+		}
 	}
 	return now
 }
@@ -790,6 +811,11 @@ func (u *UI) input(r Rect, id string, text *string, f field) (changed, enter boo
 		face = u.mono
 	}
 	in := r.Pad(u.n(7), 1)
+	if in.W >= u.n(135) && (strings.HasPrefix(f.hint, "Search ") || f.hint == "Find, then Enter") {
+		// Reserve the same inset for drawing, selection, scrolling and hit testing.
+		icon := in.Left(u.n(14), u.n(6))
+		defer u.symbol(icon, "search", th.Dim)
+	}
 	hover, held, _ := u.press(id, r)
 	if hover {
 		u.cursor = CursorText
@@ -1230,4 +1256,115 @@ func (u *UI) surface(r Rect, radius int, col Color) {
 
 func (u *UI) rim(r Rect, radius int, col Color) {
 	u.rounded(r, u.n(radius), col, 1, true, false)
+}
+
+// Reserve both font weights so changing the active page never shifts its neighbors.
+func (u *UI) tabLayout(items []string, available int, page bool) ([]int, float64, bool) {
+	widths := make([]int, len(items))
+	measure := func(pt float64) int {
+		total := 0
+		for i, s := range items {
+			w := u.sans.Width(s, u.size(pt))
+			if page {
+				w = max(w, u.bold.Width(s, u.size(pt)))
+			}
+			widths[i] = int(math.Ceil(w))
+			total += widths[i]
+		}
+		return total
+	}
+	pt := fontSize
+	count := len(items)
+	if page && measure(14)+count*u.n(40) <= available {
+		pt = 14
+	}
+	total := measure(pt)
+	pad := u.n(20)
+	icons := page && total+count*u.n(40) <= available
+	if icons {
+		pad = u.n(40)
+	}
+	pad = max(u.n(4), min(pad, (available-total)/max(count, 1)))
+	for i, w := range widths {
+		widths[i] = w + pad
+		if need := total + count*pad; need > available && need > 0 {
+			widths[i] = available * (w + pad) / need
+		}
+	}
+	return widths, pt, icons
+}
+
+// UI glyphs share a 16-unit canvas and scale with the window DPI.
+func (u *UI) symbol(r Rect, name string, col Color) {
+	k := float64(min(r.W, r.H, u.n(16))) / 16
+	if k <= 0 {
+		return
+	}
+	x := float64(r.X) + float64(r.W)/2 - 8*k
+	y := float64(r.Y) + float64(r.H)/2 - 8*k
+	stroke := max(1.0, 1.35*k)
+	path := func(p ...float64) {
+		for i := 2; i < len(p); i += 2 {
+			u.Line(x+p[i-2]*k, y+p[i-1]*k, x+p[i]*k, y+p[i+1]*k, stroke, col)
+		}
+	}
+	ring := func(a, b, radius float64) {
+		u.Ring(x+a*k, y+b*k, radius*k, stroke, col)
+	}
+	switch name {
+	case "search":
+		ring(6.5, 6.5, 5)
+		path(10, 10, 14.5, 14.5)
+	case "open game", "set working":
+		path(1.5, 13, 1.5, 3, 6, 3, 8, 5, 14, 5, 14, 7)
+		if name == "open game" {
+			path(1.5, 13, 4, 7.5, 15, 7.5, 12.5, 13, 1.5, 13)
+		} else {
+			path(1.5, 13, 8, 13)
+			path(10, 11.5, 14.5, 11.5)
+			path(12.25, 9.25, 12.25, 13.75)
+		}
+	case "Create game patch", "Package", "open package":
+		path(2, 4.5, 8, 1.5, 14, 4.5, 14, 11.5, 8, 14.5, 2, 11.5, 2, 4.5, 8, 7.5, 14, 4.5)
+		path(8, 7.5, 8, 14.5)
+	case "Textures":
+		path(1.5, 2, 14.5, 2, 14.5, 14, 1.5, 14, 1.5, 2)
+		path(2, 12, 6, 8, 9, 11, 12, 8, 14, 10)
+		ring(10, 5, 1)
+	case "Materials":
+		ring(8, 8, 6.5)
+		path(3, 11.5, 11.5, 3)
+		path(5.5, 13.5, 13.5, 5.5)
+		path(9, 14, 14, 9)
+	case "Meshes":
+		path(1.5, 5, 5, 2, 11, 2, 14.5, 5, 8, 14, 1.5, 5, 14.5, 5)
+		path(5, 2, 8, 14, 11, 2)
+	case "Sounds":
+		for i, h := range []float64{2, 5, 7, 4, 2} {
+			a := 2 + float64(i)*3
+			path(a, 8-h, a, 8+h)
+		}
+	case "Films", "open film":
+		path(1.5, 2.5, 14.5, 2.5, 14.5, 13.5, 1.5, 13.5, 1.5, 2.5)
+		path(6.5, 5.5, 10.5, 8, 6.5, 10.5, 6.5, 5.5)
+	case "Scripts":
+		path(4.5, 4.5, 1.5, 8, 4.5, 11.5)
+		path(11.5, 4.5, 14.5, 8, 11.5, 11.5)
+		path(9.5, 2, 6.5, 14)
+	case "Settings":
+		for i, a := range []float64{5, 11, 6} {
+			b := 3 + float64(i)*5
+			path(1, b, a-2, b)
+			ring(a, b, 2)
+			path(a+2, b, 15, b)
+		}
+	case "Text":
+		path(2.5, 5, 2.5, 2.5, 13.5, 2.5, 13.5, 5)
+		path(8, 2.5, 8, 13.5)
+		path(5, 13.5, 11, 13.5)
+	case "Install patches":
+		path(8, 1.5, 8, 10)
+		path(4, 6, 8, 10, 12, 6)
+		path(2, 10, 2, 14, 14, 14, 14, 10)
+	}
 }

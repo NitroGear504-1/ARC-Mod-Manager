@@ -1225,3 +1225,253 @@ func TestWorkspaceDividers(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferenceCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	old := `{"theme":"arc","working":"Work","suits":"Suits","recent":[{"path":"Demo.pkg","pinned":true}]}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp(dir)
+	if a.cfg.Viewport != defaultPreview().saved() || len(a.cfg.Widths) != 0 {
+		t.Fatal("old configuration did not get UI-04 defaults")
+	}
+	a.cfg.Viewport = savedViewport{Light: 175, Background: 0, Grid: false}
+	a.cfg.Widths = map[string]float64{"models": .35, "films": -1, "files": 1.1}
+	if err := a.save(); err != nil {
+		t.Fatal(err)
+	}
+	cfg := NewApp(dir).cfg
+	if cfg.Viewport != a.cfg.Viewport || len(cfg.Widths) != 1 || cfg.Widths["models"] != .35 {
+		t.Fatal("lost black, disabled grid, or valid width")
+	}
+	if cfg.Theme != "arc" || cfg.Working != "Work" || cfg.Suits != "Suits" ||
+		len(cfg.Recent) != 1 || !cfg.Recent[0].Pinned || cfg.Recent[0].Path != "Demo.pkg" {
+		t.Fatal("existing settings changed")
+	}
+	a.cfg.Viewport = savedViewport{Light: 999, Background: 0x1000000, Grid: true}
+	if err := a.save(); err != nil {
+		t.Fatal(err)
+	}
+	if NewApp(dir).cfg.Viewport != defaultPreview().saved() {
+		t.Fatal("invalid light or color survived loading")
+	}
+}
+
+func TestPreferenceRestart(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *screen {
+		s := newScreen(t, NewApp(dir), 1366, 700, 1)
+		s.g.home, s.g.page = false, pageMeshes
+		s.step(Input{})
+		return s
+	}
+	s := open()
+	id := "assets" + itoa(pageMeshes) + "/split"
+	start := s.g.seen[id]
+	s.at(start)
+	s.g.Step(Input{X: s.x, Y: s.y, Down: true, Held: true})
+	s.g.Step(Input{X: s.x + 60, Y: s.y, Held: true})
+	if _, err := os.Stat(s.g.app.cfgPath); !os.IsNotExist(err) {
+		t.Fatal("saved a partial drag")
+	}
+	s.g.Step(Input{X: s.x + 60, Y: s.y, Up: true})
+	if NewApp(dir).cfg.Widths["models"] == 0 {
+		t.Fatal("divider not saved on release")
+	}
+	s.g.viewport = previewOptions{light: 185, background: 0x284967, grid: false}
+	s.step(Input{})
+	s = open()
+	if s.g.viewport.light != 185 || s.g.viewport.background != 0x284967 || s.g.viewport.grid {
+		t.Fatal("viewport did not survive restart")
+	}
+	if s.g.seen[id].X != start.X+60 {
+		t.Fatal("divider did not survive restart")
+	}
+	s.at(s.g.seen[id])
+	s.press(true)
+	s.g.viewport = defaultPreview()
+	s.step(Input{})
+	s = open()
+	if s.g.seen[id] != start || len(s.g.app.cfg.Widths) != 0 || s.g.viewport != defaultPreview() {
+		t.Fatal("reset did not survive restart")
+	}
+}
+
+// TestBonesRestart reopens the same configuration with a fresh mesh each time.
+func TestBonesRestart(t *testing.T) {
+	dir := t.TempDir()
+	open := func(rigged bool) *screen {
+		s := newScreen(t, NewApp(dir), 1366, 700, 1)
+		g := s.g
+		g.home, g.page = false, pageMeshes
+		m := &Model{Parts: []*MeshPart{{
+			Positions: []float32{-1, -1, 0, 1, -1, 0, 0, 1, 0},
+			Tris:      []uint32{0, 1, 2},
+		}}}
+		if rigged {
+			m.Bones = []Bone{{Parent: -1}}
+		}
+		g.panel = &panel{g: g, p: &Package{Name: "Test.pkg"}, o: &Object{Name: "Triangle", Type: kModel << 16},
+			tabs: []string{tabPreview}, tab: tabPreview, mesh: NewMeshView(m)}
+		s.step(Input{})
+		return s
+	}
+	s := open(true)
+	if s.g.panel.mesh.bones {
+		t.Fatal("Bones should start off in a new profile")
+	}
+	s.g.viewport = previewOptions{light: 200, background: 0x888888, grid: false}
+	s.step(Input{})
+	s.click("bones")
+	if !s.g.panel.mesh.bones || !NewApp(dir).cfg.ShowBones {
+		t.Fatal("enabling Bones was not saved")
+	}
+	plain := open(false)
+	if _, ok := plain.g.seen["bones"]; ok || !plain.g.app.cfg.ShowBones {
+		t.Fatal("unrigged mesh exposed or cleared the Bones preference")
+	}
+	s = open(true)
+	if !s.g.panel.mesh.bones || s.g.viewport.light != 200 || s.g.viewport.background != 0x888888 || s.g.viewport.grid {
+		t.Fatal("unexpected viewport after restart")
+	}
+	s.click("bones")
+	if open(true).g.panel.mesh.bones {
+		t.Fatal("disabling Bones did not survive restart")
+	}
+}
+
+func TestNavigationLayout(t *testing.T) {
+	for _, scale := range []float64{1, 1.25, 1.5} {
+		a := NewApp(t.TempDir())
+		a.packages = []*Package{{Name: "First.pkg", Objects: []*Object{
+			{Name: "HullModel", Type: kModel << 16},
+		}}}
+		s := newScreen(t, a, 1366, 700, scale)
+		g := s.g
+		g.home, g.page = false, pageMeshes
+		s.step(Input{})
+		for _, width := range []int{g.n(600), g.n(1366)} {
+			widths, _, icons := g.tabLayout(pageNames, width, true)
+			if icons != (width == g.n(1366)) {
+				t.Fatalf("unexpected icon mode at width %d, scale %v", width, scale)
+			}
+			total := 0
+			for _, w := range widths {
+				total += w
+			}
+			if total > width {
+				t.Fatalf("tabs need %d pixels, have %d", total, width)
+			}
+		}
+		before := make(map[string]Rect)
+		end := 0
+		for _, name := range pageNames {
+			id := "page/" + name
+			r := g.seen[id]
+			if r.W <= 0 || r.X < end || r.X+r.W > g.W {
+				t.Fatalf("invalid tab %s at scale %v: %+v", id, scale, r)
+			}
+			before[id] = r
+			end = r.X + r.W
+		}
+		s.click("page/Materials")
+		for id, r := range before {
+			if g.seen[id] != r {
+				t.Fatalf("%s shifted after switching pages at scale %v", id, scale)
+			}
+		}
+		s.click("page/Meshes")
+		search := "assets" + itoa(pageMeshes) + "/search"
+		s.fill(search, "missing")
+		s.sees("No matches")
+		s.fill(search, "Hull")
+		s.sees("HullModel")
+	}
+}
+
+func TestSceneControls(t *testing.T) {
+	if arcIcon() == nil {
+		t.Fatal("Windows icon did not decode")
+	}
+	dir := t.TempDir()
+	s := newScreen(t, NewApp(dir), 1100, 680, 1)
+	g := s.g
+	g.home, g.page = false, pageMeshes
+	v := NewMeshView(&Model{Parts: []*MeshPart{{
+		Positions: []float32{-1, -1, 0, 1, -1, 0, 0, 1, 0},
+		Tris:      []uint32{0, 1, 2},
+	}}})
+	g.panel = &panel{g: g, p: &Package{Name: "Test.pkg"}, o: &Object{Name: "Triangle", Type: kModel << 16},
+		tabs: []string{tabPreview}, tab: tabPreview, mesh: v}
+	s.step(Input{})
+	s.click("preview/grid")
+	s.click("preview/scene")
+	path := filepath.Join(dir, "scene.png")
+	writePicture(t, path, 32)
+	s.pf.files = []string{path}
+	s.click("scene/image")
+	if v.backdrop == nil || v.pix[0] != 0x1446dc {
+		t.Fatal("custom backdrop missing")
+	}
+	s.menu("scene/scale", "75%")
+	s.click("scene/metal")
+	s.click("scene/orbit")
+	prefs := NewApp(dir).cfg.Viewport
+	if prefs.Scale != 75 || !prefs.Metal || !prefs.Orbit || prefs.Grid {
+		t.Fatalf("scene preferences not saved: %+v", prefs)
+	}
+	s.click("scene/clear")
+	if v.backdrop != nil || v.pix[0] != uint32(v.style.background) {
+		t.Fatal("clear did not restore the chosen color")
+	}
+	s.click("preview/reset")
+	if v.style != defaultPreview() || len(g.app.edits) != 0 {
+		t.Fatal("unexpected scene reset or asset change")
+	}
+}
+
+func TestSceneResolution(t *testing.T) {
+	g := &Gui{}
+	v := NewMeshView(&Model{Parts: []*MeshPart{{Positions: []float32{0, 0, 0}}}})
+	v.style.grid = false
+	v.style.background = 0x123456
+	for _, scale := range []int{50, 75, 0, 200} {
+		p := v.style
+		p.scale = scale
+		v.setPreview(p)
+		pix := g.scenePixels(v, 111, 67)
+		if len(pix) != 111*67 || pix[0] != 0x123456 || pix[len(pix)-1] != 0x123456 {
+			t.Fatalf("invalid output at scale %d", scale)
+		}
+	}
+	if w, h := renderSize(1920, 1080, 200); w != 1920 || h != 1080 {
+		t.Fatal("supersampling limit ignored")
+	}
+}
+
+func TestSceneMaterial(t *testing.T) {
+	v := &MeshView{style: defaultPreview()}
+	m := sceneMaterial{}
+	tri := [3]corner{{n: vec3{0, 0, 1}, tan: vec3{1, 0, 0}, sign: 1}}
+	pixel := func() uint32 {
+		return m.pixel(v, &tri, [3]float32{1}, nil, 0, 0, 0)
+	}
+	base := pixel()
+	im := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+	copy(im.Pix, []byte{255, 128, 128, 255})
+	m.normal = newMipTexture(im)
+	if pixel() == base {
+		t.Fatal("normal map did not affect the material")
+	}
+	m.mask = m.normal
+	if pixel() != 0xd7f5ff {
+		t.Fatal("full glow mask did not override lighting")
+	}
+	bg := snapshotScene(im, "frame")
+	im.Pix[0] = 0
+	if bg.im.Pix[0] != 255 {
+		t.Fatal("film buffer was reused by backdrop")
+	}
+}

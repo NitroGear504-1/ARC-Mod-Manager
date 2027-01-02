@@ -58,10 +58,19 @@ type Gui struct {
 	saveDir string
 
 	recentQuery string
+	levels      []*Package
+	levelNames  []string
+	renderer    meshRenderer
+	gpuFailed   bool // Suppress automatic retries until the user retries or restarts.
+	scenery     *MeshView
+	sceneScale  float64
+	sceneAxis   int
+	gameValues  bool
+	matchLight  bool
+	sceneOpen   bool
+	backdrop    *sceneImage
 	viewport    previewOptions
-	panes       struct {
-		packages, objects, single, sounds, films, patches float64
-	}
+	prefsDirty  bool
 }
 
 func NewGui(app *App, u *UI, pl *Player) *Gui {
@@ -69,6 +78,8 @@ func NewGui(app *App, u *UI, pl *Player) *Gui {
 	pl.volume = .8
 	app.font = u.bold.f
 	g.setTheme(app.cfg.Theme)
+	v := app.cfg.Viewport
+	g.viewport = previewOptions{light: v.Light, background: v.Background, grid: v.Grid, scale: v.Scale, metal: v.Metal, orbit: v.Orbit}
 	return g
 }
 
@@ -147,6 +158,18 @@ func (g *Gui) Step(in Input) bool {
 	}
 	if g.busy == nil {
 		g.Frame(in, g.draw)
+		if v := g.viewport.saved(); v != g.app.cfg.Viewport {
+			g.app.cfg.Viewport = v
+			g.prefsDirty = true
+		}
+		// A drag can produce hundreds of frames. Save once on release.
+		if g.prefsDirty && !in.Held && !in.Down && g.busy == nil {
+			g.prefsDirty = false
+			if err := g.app.save(); err != nil {
+				g.fail(fmt.Errorf("could not save workspace preferences: %w", err))
+				g.again(time.Millisecond)
+			}
+		}
 	}
 	g.launch()
 	if g.player.Playing() {
@@ -228,11 +251,14 @@ func (g *Gui) draw() {
 	in := head.Pad(g.n(14), g.n(8))
 	if g.iconButton(in.Right(in.H, g.n(8)), "close game", "Close this game", g.cross) {
 		g.after = append(g.after, func() {
-			g.leave(func() { g.stopFilm(); g.panel, g.film, g.home = nil, nil, true })
+			g.leave(func() { g.stopRenderer(); g.stopFilm(); g.panel, g.film, g.home = nil, nil, true })
 		})
 	}
-	t := in.Left(int(g.sans.Width("Iron Man ", g.size(16)))+1, 0)
-	g.labelIn(g.sans, t, "Iron Man ", g.th.Text, left, 16)
+	if in.W >= g.n(820) {
+		g.logo(in.Left(in.H, g.n(10)))
+	}
+	t := in.Left(int(g.bold.Width("Iron Man ", g.size(16)))+1, 0)
+	g.labelIn(g.bold, t, "Iron Man ", g.th.Text, left, 16)
 	s := in.Left(int(g.sans.Width("(Xbox 360)", g.size(16)))+g.n(14), 0)
 	g.labelIn(g.sans, s, "(Xbox 360)", g.th.Dim, left, 16)
 	pages := pageNames
@@ -349,6 +375,10 @@ func (g *Gui) iconButton(r Rect, id, tip string, icon func(Rect, Color)) bool {
 
 // logo draws a glowing ring.
 func (g *Gui) logo(r Rect) {
+	if im := arcIcon(); im != nil {
+		g.Image(im, float64(r.X), float64(r.Y), float64(r.W)/float64(im.Rect.Dx()))
+		return
+	}
 	x, y, k := float64(r.X)+float64(r.W)/2, float64(r.Y)+float64(r.H)/2, float64(r.W)/64
 	g.Ring(x, y, 31*k, 31*k, 0x0b0f14)
 	g.Ring(x, y, 23.5*k, 3*k, 0x6fe3ff)
@@ -429,6 +459,7 @@ func (g *Gui) saveCopy(p *Package) {
 
 // reset forgets what was made from the packages.
 func (g *Gui) reset() {
+	g.stopRenderer()
 	g.pk = packagePage{file: g.pk.file, name: g.pk.name, typ: g.pk.typ, exact: g.pk.exact}
 	g.assets = map[int]*assetPage{}
 	g.snd = soundPage{langs: true}
@@ -455,7 +486,7 @@ func (g *Gui) drawHome() {
 	compact := side.H < g.n(338)
 	h := min(g.n(38), max(0, side.H/4-g.n(8)))
 	if !compact {
-		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "WORKSPACE", g.th.Dim, left, 11)
+		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "WORKSPACE", g.th.Dim, left, 12)
 	}
 	if g.button(side.Top(h, g.n(8)), "set working", "Set working folder", look{left: true}) {
 		g.after = append(g.after, func() {
@@ -470,7 +501,7 @@ func (g *Gui) drawHome() {
 	}
 	if !compact {
 		side.Top(g.n(16), 0)
-		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "OPEN", g.th.Dim, left, 11)
+		g.labelIn(g.bold, side.Top(g.n(22), g.n(8)), "OPEN", g.th.Dim, left, 12)
 	}
 	if g.button(side.Top(h, g.n(8)), "open game", "Open game folder", look{left: true, main: true, tip: "Choose the folder with Default.xex and IronMan.pkg"}) {
 		g.after = append(g.after, func() {
@@ -497,7 +528,7 @@ func (g *Gui) drawHome() {
 		g.after = append(g.after, g.pickFilm)
 	}
 	if !compact {
-		g.labelIn(g.bold, side.Bottom(g.n(26), 0), "APPEARANCE", g.th.Dim, left, 11)
+		g.labelIn(g.bold, side.Bottom(g.n(26), 0), "APPEARANCE", g.th.Dim, left, 12)
 	}
 	names := []string{"Black theme", "Dark theme", "Light theme", "ARC theme"}
 	keys := []string{"black", "dark", "light", "arc"}
@@ -519,7 +550,7 @@ func (g *Gui) drawHome() {
 		g.surface(folder, 10, g.th.Panel)
 		g.surface(folder.Left(g.n(3), 0).Pad(0, g.n(9)), 2, g.th.Accent)
 		folder = folder.Pad(g.n(14), g.n(10))
-		g.labelIn(g.bold, folder.Top(g.n(18), 0), "WORKING FOLDER", g.th.Accent, left, 11)
+		g.labelIn(g.bold, folder.Top(g.n(18), 0), "WORKING FOLDER", g.th.Accent, left, 12)
 		path := folder.Top(g.n(25), 0)
 		g.labelIn(g.bold, path, g.app.cfg.Working, g.th.Text, left, 14)
 		g.tooltip(path, g.app.cfg.Working)
@@ -796,7 +827,7 @@ func (g *Gui) jump(p *Package, o *Object) {
 func (g *Gui) drawPackageList(all *Rect) {
 	s, a, th := &g.pk, g.app, &g.th
 	gap := g.n(8)
-	one := g.splitPane(all, "files", &g.panes.packages, 22, 250, 710)
+	one := g.splitPane(all, "files", 22, 250, 710)
 	row := g.n(28)
 	again := false
 	c, _ := g.input(one.Top(row, gap), "find package", &s.file, field{hint: "Search package name"})
@@ -892,9 +923,9 @@ func (g *Gui) drawPackages(r Rect) {
 	var two Rect
 	if a.single == "" {
 		g.drawPackageList(&r)
-		two = g.splitPane(&r, "object list", &g.panes.objects, 33, 250, 450)
+		two = g.splitPane(&r, "object list", 33, 250, 450)
 	} else {
-		two = g.splitPane(&r, "single list", &g.panes.single, 29, 250, 450)
+		two = g.splitPane(&r, "single list", 29, 250, 450)
 	}
 	if s.p == nil {
 		g.empty(two, "Select a package")
@@ -1060,7 +1091,6 @@ type assetPage struct {
 	pkgs      []*Package
 	hide      bool
 	at        Asset
-	split     float64 // Fraction of available width, or zero for automatic sizing.
 }
 
 func (g *Gui) assetPage(n int) *assetPage {
@@ -1101,7 +1131,7 @@ func (s *assetPage) fill(n int) {
 	}
 }
 
-func (g *Gui) assetBrowser(r *Rect, s *assetPage, id string) Rect {
+func (g *Gui) assetBrowser(r *Rect, id string) Rect {
 	auto := 36
 	switch g.page {
 	case pageMeshes:
@@ -1109,20 +1139,25 @@ func (g *Gui) assetBrowser(r *Rect, s *assetPage, id string) Rect {
 	case pageMaterials:
 		auto = 40
 	}
-	return g.splitPane(r, id, &s.split, auto, 322, 480)
+	return g.splitPane(r, id, auto, 322, 480)
 }
 
 // splitPane takes the left panel from r. Save only deliberate changes, so a
 // temporary resize or DPI clamp does not overwrite the user's preferred width.
-func (g *Gui) splitPane(r *Rect, id string, fraction *float64, auto, leftMin, rightMin int) Rect {
+func (g *Gui) splitPane(r *Rect, id string, auto, leftMin, rightMin int) Rect {
+	key := id
+	if k, ok := assetKinds[g.page]; ok {
+		key = k.word
+	}
+	fraction := g.app.cfg.Widths[key]
 	gap := g.n(10)
 	room := max(1, r.W-gap)
 	lo := min(g.n(leftMin), room/2)
 	hi := max(lo, room-g.n(rightMin))
 	width := func() int {
 		w := room * auto / 100
-		if *fraction > 0 {
-			w = int(float64(room) * (*fraction) + .5)
+		if fraction > 0 {
+			w = int(float64(room) * fraction + .5)
 		}
 		return max(lo, min(hi, w))
 	}
@@ -1136,12 +1171,25 @@ func (g *Gui) splitPane(r *Rect, id string, fraction *float64, auto, leftMin, ri
 	if held && g.in.Down {
 		g.drag[0] = float64(g.in.X - grip.X)
 		if g.in.Double {
-			*fraction = 0
+			fraction = 0
 			g.drag[0] = -1
 		}
 	} else if held && g.drag[0] >= 0 && (g.in.Held || g.in.Up) && g.in.X != -10000 {
 		at := g.in.X - r.X - int(g.drag[0])
-		*fraction = float64(max(lo, min(hi, at))) / float64(room)
+		if at != w {
+			fraction = float64(max(lo, min(hi, at))) / float64(room)
+		}
+	}
+	if fraction != g.app.cfg.Widths[key] {
+		if fraction == 0 {
+			delete(g.app.cfg.Widths, key)
+		} else {
+			if g.app.cfg.Widths == nil {
+				g.app.cfg.Widths = make(map[string]float64)
+			}
+			g.app.cfg.Widths[key] = fraction
+		}
+		g.prefsDirty = true
 	}
 	w = width()
 	grip.X = r.X + w
@@ -1157,7 +1205,7 @@ func (g *Gui) splitPane(r *Rect, id string, fraction *float64, auto, leftMin, ri
 func (g *Gui) drawAssets(r Rect) {
 	s, k, th := g.assetPage(g.page), assetKinds[g.page], &g.th
 	id := "assets" + itoa(g.page)
-	l := g.assetBrowser(&r, s, id)
+	l := g.assetBrowser(&r, id)
 	top := l.Top(g.n(28), g.n(8))
 	names := []string{"All packages"}
 	now := names[0]

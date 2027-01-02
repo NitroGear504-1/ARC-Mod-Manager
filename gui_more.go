@@ -145,7 +145,7 @@ func (g *Gui) drawSounds(r Rect) {
 	if !s.ready {
 		s.load(g)
 	}
-	l := g.splitPane(&r, "sound list", &g.panes.sounds, 26, 270, 570)
+	l := g.splitPane(&r, "sound list", 26, 270, 570)
 	if c, _ := g.input(l.Top(g.n(28), g.n(8)), "search sounds", &s.q, field{hint: "Search banks and sounds"}); c {
 		s.filter(g)
 	}
@@ -455,7 +455,7 @@ func (g *Gui) install() {
 
 func (g *Gui) drawMods(r Rect) {
 	a, th := g.app, &g.th
-	b := g.splitPane(&r, "patch list", &g.panes.patches, 70, 580, 300)
+	b := g.splitPane(&r, "patch list", 70, 580, 300)
 	side := g.box(r)
 	n := len(a.installed.Files)
 	s := "The game is not patched now"

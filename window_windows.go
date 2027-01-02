@@ -200,6 +200,7 @@ func messageBox(hwnd uintptr, text string) {
 
 func run() {
 	runtime.LockOSThread()
+	openMeshRenderer = openGLPreview
 	defer func() {
 		if x := recover(); x != nil {
 			messageBox(0, fmt.Sprintf("Arc Mod Manager cannot start: %v\n\nThe details are in %s", x, crash(x)))
@@ -283,6 +284,7 @@ func run() {
 		pTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		pDispatchMessage.Call(uintptr(unsafe.Pointer(&m)))
 	}
+	w.g.stopRenderer()
 	w.g.player.Pause()
 	app.save()
 }

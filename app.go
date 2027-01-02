@@ -22,11 +22,32 @@ type Recent struct {
 	Pinned bool   `json:"pinned"`
 }
 
+// Explicit fields preserve black (zero) and a disabled grid in config.json.
+type savedViewport struct {
+	Scale      int   `json:"renderScale,omitempty"`
+	Metal      bool  `json:"metal,omitempty"`
+	Orbit      bool  `json:"orbit,omitempty"`
+	Light      int   `json:"light"`
+	Background Color `json:"background"`
+	Grid       bool  `json:"grid"`
+}
+
+func (p previewOptions) saved() savedViewport {
+	return savedViewport{Light: p.light, Background: p.background, Grid: p.grid, Scale: p.scale, Metal: p.metal, Orbit: p.orbit}
+}
+
 type Config struct {
 	Working string   `json:"working"`
 	Theme   string   `json:"theme"`
 	Suits   string   `json:"suits,omitempty"` // The folder of Iron Man Recomp.
 	Recent  []Recent `json:"recent"`
+
+	// Absence in older configurations selects the default OpenGL preview.
+	SoftwarePreview bool `json:"softwarePreview,omitempty"`
+
+	ShowBones bool               `json:"showBones"`
+	Viewport  savedViewport      `json:"viewport"`
+	Widths    map[string]float64 `json:"panelWidths,omitempty"`
 }
 
 type App struct {
@@ -47,8 +68,27 @@ type App struct {
 
 func NewApp(dir string) *App {
 	a := &App{cfgPath: filepath.Join(dir, "config.json"), installed: &Installed{Files: map[string]PatchedFile{}}}
+	// Apply defaults before decoding so older configs and partial settings work.
+	defaults := defaultPreview().saved()
+	a.cfg.Viewport = defaults
 	if b, err := os.ReadFile(a.cfgPath); err == nil {
 		json.Unmarshal(b, &a.cfg)
+	}
+	switch a.cfg.Viewport.Scale {
+	case 50, 75, 200:
+	default:
+		a.cfg.Viewport.Scale = 0 // Native, including configs from older versions.
+	}
+	if a.cfg.Viewport.Light < 50 || a.cfg.Viewport.Light > 250 {
+		a.cfg.Viewport.Light = defaults.Light
+	}
+	if a.cfg.Viewport.Background > 0xffffff {
+		a.cfg.Viewport.Background = defaults.Background
+	}
+	for key, width := range a.cfg.Widths {
+		if width <= 0 || width >= 1 {
+			delete(a.cfg.Widths, key)
+		}
 	}
 	if a.cfg.Working == "" {
 		home, _ := os.UserHomeDir()

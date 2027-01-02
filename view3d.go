@@ -8,8 +8,25 @@ import (
 	"sync"
 )
 
-// MeshView draws a model without any help of the graphics card.
+// MeshView shares camera and overlay state between the CPU and GPU previews.
 type MeshView struct {
+	world       *levelWorld
+	instances   [][]worldMatrix
+	groups      []sceneGroup
+	shifts      [][3]float32
+	environment sceneLight
+	lightingGPU sceneLight
+
+	values     []gpuMaterial
+	useValues  bool
+	offset     [3]float64 // Scenery translation in foreground model diagonals.
+	materials  []sceneMaterial
+	backdrop   *sceneImage
+	behind     []uint32
+	clearColor Color
+	resolved   []uint32
+	sun        [3]float64
+	phase      int64
 	style      previewOptions
 	m          *Model
 	tex        map[int]*mipTexture
@@ -26,6 +43,7 @@ type MeshView struct {
 	z     []float32
 	w, h  int
 	fresh bool
+	onGPU bool
 }
 
 // mipTexture is a picture and its smaller versions.
@@ -92,7 +110,11 @@ func (v *MeshView) Move(dx, dy float64) {
 }
 
 func (v *MeshView) Zoom(f float64) {
-	v.dist = max(v.size*.02, min(v.size*40, v.dist*f))
+	closest := v.size * .02
+	if v.world != nil {
+		closest = max(.1, v.size*.0001)
+	}
+	v.dist = max(closest, min(v.size*40, v.dist*f))
 	v.fresh = false
 }
 
@@ -108,6 +130,8 @@ type corner struct {
 	x, y, z float64 // Place in front of the camera.
 	u, v    float64
 	l       float64 // Light.
+	n, tan  vec3
+	sign    float32
 }
 
 func (c *camera) see(p [3]float64) corner {
@@ -124,18 +148,35 @@ func shade(n [3]float64) float64 {
 
 // Draw gives the picture for a size. It is only made again when something changed.
 func (v *MeshView) Draw(w, h int) []uint32 {
+	pix, _ := v.drawMeshPixels(w, h, nil, nil, 0)
+	return pix
+}
+
+func (v *MeshView) drawMeshPixels(w, h int, renderer meshRenderer, scenery *MeshView, scale float64) ([]uint32, error) {
+	if gpu := renderer != nil; gpu != v.onGPU {
+		v.onGPU, v.fresh = gpu, false
+	}
 	if v.fresh && v.w == w && v.h == h {
-		return v.pix
+		return v.pix, nil
 	}
 	if v.w != w || v.h != h {
+		v.behind = nil
 		v.w, v.h = w, h
-		v.pix, v.z = make([]uint32, w*h), make([]float32, w*h)
+		v.pix = make([]uint32, w*h)
+	}
+	// GL supplies depth, including picking. Only the software rasterizer
+	// needs this buffer, including a same-size retry after a driver failure.
+	if renderer != nil {
+		v.z = nil
+	} else if len(v.z) != w*h {
+		v.z = make([]float32, w*h)
 	}
 	v.fresh = true
-	for i := range v.pix {
-		v.pix[i], v.z[i] = uint32(v.style.background), 0
-	}
+	v.clearScene()
 	c := &camera{near: max(v.dist*.005, v.size*1e-4)}
+	if v.world != nil {
+		c.near = max(.005, v.dist*.002)
+	}
 	c.r, c.u, c.b = v.axes()
 	for k := range c.eye {
 		c.eye[k] = v.mid[k] + c.b[k]*v.dist
@@ -146,15 +187,39 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 		v.grid(c)
 	}
 
+	if renderer != nil {
+		if err := renderer.draw(v, c, scenery, scale); err != nil {
+			v.fresh = false
+			return nil, err
+		}
+	} else {
+		v.rasterize(c, h)
+	}
+	v.drawBones(c, w, h)
+	return v.pix, nil
+}
+
+// The software fallback may receive the same invalid part that just
+// failed a GPU upload. Skip bad faces in both shaded and wireframe modes.
+func previewFaceOK(indices []uint32, vertices int) bool {
+	return uint64(max(indices[0], indices[1], indices[2])) < uint64(vertices)
+}
+
+func (v *MeshView) rasterize(c *camera, h int) {
 	// The lines of the picture are shared out, and every part draws only its own.
 	type job struct {
 		t   [3]corner
 		tex *mipTexture
+		mat *sceneMaterial
 	}
 	var jobs []job
 	for pi, p := range v.m.Parts {
 		if v.off[pi] || v.mode == 3 {
 			continue
+		}
+		var mat *sceneMaterial
+		if v.style.metal && v.mode != 1 && pi < len(v.materials) {
+			mat = &v.materials[pi]
 		}
 		tex := v.tex[p.Texture]
 		if v.mode == 1 || p.UVs == nil {
@@ -165,19 +230,29 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 		for i := range seen {
 			q := p.Positions[3*i:]
 			s := c.see([3]float64{float64(q[0]), float64(q[1]), float64(q[2])})
-			if p.UVs != nil {
+			if len(p.UVs) >= 2*i+2 {
 				s.u, s.v = float64(p.UVs[2*i]), float64(p.UVs[2*i+1])
 			}
 			s.l = -1
-			if p.Normals != nil {
+			if len(p.Normals) >= 3*i+3 {
 				m := [3]float64{float64(p.Normals[3*i]), float64(p.Normals[3*i+1]), float64(p.Normals[3*i+2])}
 				if l := math.Sqrt(dot3(m, m)); l > .1 {
 					s.l = v.lighting([3]float64{dot3(m, c.r) / l, dot3(m, c.u) / l, dot3(m, c.b) / l})
 				}
 			}
+			if mat != nil && s.l >= 0 {
+				s.n = c.direction(vec3(p.Normals[3*i : 3*i+3]))
+				if i < len(mat.tangents) {
+					t := mat.tangents[i]
+					s.tan, s.sign = c.direction(vec3(t[:3])), t[3]
+				}
+			}
 			seen[i] = s
 		}
 		for i := 0; i+2 < len(p.Tris); i += 3 {
+			if !previewFaceOK(p.Tris[i:], n) {
+				continue
+			}
 			t := [3]corner{seen[p.Tris[i]], seen[p.Tris[i+1]], seen[p.Tris[i+2]]}
 			if t[0].l < 0 || t[1].l < 0 || t[2].l < 0 {
 				// Without normals the side itself has the light.
@@ -192,9 +267,12 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 					l = -l
 				}
 				s := v.lighting([3]float64{m[0] / l, m[1] / l, m[2] / l})
-				t[0].l, t[1].l, t[2].l = s, s, s
+				for j := range t {
+					t[j].l = s
+					t[j].n = vec3{float32(m[0] / l), float32(m[1] / l), float32(m[2] / l)}
+				}
 			}
-			clipNear(t, c.near, func(a, b, d corner) { jobs = append(jobs, job{[3]corner{a, b, d}, tex}) })
+			clipNear(t, c.near, func(a, b, d corner) { jobs = append(jobs, job{[3]corner{a, b, d}, tex, mat}) })
 		}
 	}
 	const bands = 8
@@ -204,7 +282,7 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				v.triangle(c, &jobs[i].t, jobs[i].tex, h*k/bands, h*(k+1)/bands)
+				v.triangle(c, &jobs[i].t, jobs[i].tex, jobs[i].mat, h*k/bands, h*(k+1)/bands)
 			}
 		}()
 	}
@@ -216,6 +294,9 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 			}
 		}
 	}
+}
+
+func (v *MeshView) drawBones(c *camera, w, h int) {
 	if v.bones {
 		for _, b := range v.m.Bones {
 			at := c.see([3]float64{float64(b.Pos[0]), float64(b.Pos[1]), float64(b.Pos[2])})
@@ -235,12 +316,14 @@ func (v *MeshView) Draw(w, h int) []uint32 {
 			}
 		}
 	}
-	return v.pix
 }
 
 func lerpCorner(a, b corner, t float64) corner {
 	m := func(x, y float64) float64 { return x + (y-x)*t }
-	return corner{m(a.x, b.x), m(a.y, b.y), m(a.z, b.z), m(a.u, b.u), m(a.v, b.v), m(a.l, b.l)}
+	return corner{m(a.x, b.x), m(a.y, b.y), m(a.z, b.z), m(a.u, b.u), m(a.v, b.v), m(a.l, b.l),
+		a.n.times(float32(1-t)).add(b.n.times(float32(t))),
+		a.tan.times(float32(1-t)).add(b.tan.times(float32(t))),
+		float32(m(float64(a.sign), float64(b.sign)))}
 }
 
 // clipNear cuts off what is behind the camera.
@@ -264,7 +347,7 @@ func clipNear(t [3]corner, near float64, f func(a, b, c corner)) {
 	}
 }
 
-func (v *MeshView) triangle(c *camera, t *[3]corner, tex *mipTexture, top, bottom int) {
+func (v *MeshView) triangle(c *camera, t *[3]corner, tex *mipTexture, mat *sceneMaterial, top, bottom int) {
 	var x, y, iz, uz, vz, lz [3]float64
 	for i, p := range t {
 		iz[i] = 1 / p.z
@@ -292,13 +375,15 @@ func (v *MeshView) triangle(c *camera, t *[3]corner, tex *mipTexture, top, botto
 	sum := func(w, q *[3]float64) float64 { return w[0]*q[0] + w[1]*q[1] + w[2]*q[2] }
 	zx, ux, vx, lx := sum(&dx, &iz), sum(&dx, &uz), sum(&dx, &vz), sum(&dx, &lz)
 	var im *image.NRGBA
+	level := 0
 	if tex != nil {
 		// A smaller version when many points of the picture fall on one pixel.
 		big := tex.levels[0]
 		W, H := float64(big.Rect.Dx()), float64(big.Rect.Dy())
 		ta := math.Abs((t[1].u-t[0].u)*(t[2].v-t[0].v)-(t[2].u-t[0].u)*(t[1].v-t[0].v)) * W * H
 		lod := math.Log2(max(1, ta/math.Abs(area))) / 2
-		im = tex.levels[min(len(tex.levels)-1, int(lod+.3))]
+		level = min(len(tex.levels)-1, int(lod+.3))
+		im = tex.levels[level]
 	}
 	for py := y0; py <= y1; py++ {
 		d := float64(py - y0)
@@ -328,12 +413,20 @@ func (v *MeshView) triangle(c *camera, t *[3]corner, tex *mipTexture, top, botto
 			if float32(z) > v.z[row+i] {
 				v.z[row+i] = float32(z)
 				k := 1 / z
-				l := ll * k
-				r, g, b := 184.0, 189.0, 199.0
-				if im != nil {
-					r, g, b = sample(im, uu*k, vv*k)
+				if mat != nil {
+					var weights [3]float32
+					for j := range weights {
+						weights[j] = float32((w[j] + dx[j]*float64(i)) * iz[j] * k)
+					}
+					v.pix[row+i] = mat.pixel(v, t, weights, tex, level, float32(uu*k), float32(vv*k))
+				} else {
+					l := ll * k
+					r, g, b := 184.0, 189.0, 199.0
+					if im != nil {
+						r, g, b = sample(im, uu*k, vv*k)
+					}
+					v.pix[row+i] = uint32(min(255, r*l))<<16 | uint32(min(255, g*l))<<8 | uint32(min(255, b*l))
 				}
-				v.pix[row+i] = uint32(min(255, r*l))<<16 | uint32(min(255, g*l))<<8 | uint32(min(255, b*l))
 			}
 			z += zx
 			uu += ux
@@ -425,6 +518,9 @@ func (v *MeshView) wires(c *camera, pi int, p *MeshPart) {
 		seen := make(map[uint64]bool, len(p.Tris))
 		l := make([][2]uint32, 0, len(p.Tris))
 		for i := 0; i+2 < len(p.Tris); i += 3 {
+			if !previewFaceOK(p.Tris[i:], len(p.Positions)/3) {
+				continue
+			}
 			for k := 0; k < 3; k++ {
 				a, b := p.Tris[i+k], p.Tris[i+(k+1)%3]
 				if a > b {
@@ -472,6 +568,9 @@ func (v *MeshView) grid(c *camera) {
 
 // Preview settings are independent of the package, film and hologram renderers.
 type previewOptions struct {
+	scale      int
+	metal      bool
+	orbit      bool
 	light      int
 	background Color
 	grid       bool
@@ -489,6 +588,9 @@ func (v *MeshView) setPreview(style previewOptions) {
 
 func (v *MeshView) lighting(n [3]float64) float64 {
 	base := shade(n)
+	if v.style.orbit {
+		base = .38 + .62*max(0, dot3(n, v.sun)) + .18*max(0, dot3(n, lightB))
+	}
 	gain := float64(v.style.light) / 100
 	if gain <= 1 {
 		return base * gain

@@ -173,7 +173,7 @@ func (q *panel) load() {
 		q.mesh = NewMeshView(m)
 		if old != nil && len(old.off) == len(q.mesh.off) {
 			v := q.mesh
-			v.yaw, v.pitch, v.dist, v.mid, v.mode, v.bones, v.off = old.yaw, old.pitch, old.dist, old.mid, old.mode, old.bones, old.off
+			v.yaw, v.pitch, v.dist, v.mid, v.mode, v.off = old.yaw, old.pitch, old.dist, old.mid, old.mode, old.off
 		}
 		for _, p := range m.Parts {
 			if p.Texture >= 0 && q.mesh.tex[p.Texture] == nil {
@@ -511,8 +511,12 @@ func (q *panel) drawMesh(r Rect) {
 	}
 	if n := len(v.m.Bones); n > 0 {
 		s := fmt.Sprintf("Bones (%d)", n)
-		if on, hit := g.check(row.Left(g.width(s)+g.n(24), g.n(12)), "bones", s, v.bones); hit {
-			v.bones, v.fresh = on, false
+		if on, hit := g.check(row.Left(g.width(s)+g.n(24), g.n(12)), "bones", s, g.app.cfg.ShowBones); hit {
+			g.app.cfg.ShowBones = on
+			g.prefsDirty = true
+		}
+		if v.bones != g.app.cfg.ShowBones {
+			v.bones, v.fresh = g.app.cfg.ShowBones, false
 		}
 	}
 	verts, tris := 0, 0
@@ -522,8 +526,30 @@ func (q *panel) drawMesh(r Rect) {
 	}
 	g.label(row, fmt.Sprintf("%d vertices, %d triangles", verts, tris), th.Dim, left)
 
-	g.previewControls(&r, v)
-	if len(v.m.Parts) > 1 {
+	// Initialize once on the first visible mesh, even with Scene collapsed.
+	if !g.mute && g.renderer == nil && openMeshRenderer != nil && !g.app.cfg.SoftwarePreview && !g.gpuFailed {
+		g.startGPU(v)
+	}
+	g.previewControls(&r)
+	if g.sceneOpen {
+		g.sceneControls(&r)
+		g.rendererControls(&r, v, q.p)
+	}
+	v.setPreview(g.viewport)
+	if !g.sceneOpen && g.renderer != nil && g.gameValues && !g.mute {
+		v.loadGPUValues(g.app, q.p)
+	}
+	if v.style.metal && v.materials == nil && !g.mute {
+		v.loadMaterials(g.app, q.p)
+	}
+	if bg := g.scenery; bg != nil && bg.world != nil && bg.world.overview {
+		if bg.mode != v.mode {
+			bg.mode, bg.fresh = v.mode, false
+		}
+		v = bg
+		v.setPreview(g.viewport)
+	}
+	if v.world == nil && len(v.m.Parts) > 1 {
 		h := g.n(22)
 		wide := 0
 		for _, p := range v.m.Parts {
@@ -546,30 +572,51 @@ func (q *panel) drawMesh(r Rect) {
 		g.active, held = "model", true
 	}
 	if held && g.in.Down {
+		if g.mute && g.in.Ctrl && !g.in.Right && v.world != nil && r.W > 0 && r.H > 0 {
+			g.active = ""
+			g.placeWorld(q.mesh, v, (float64(g.in.X-r.X)+.5)/float64(r.W), (float64(g.in.Y-r.Y)+.5)/float64(r.H), true)
+			return
+		}
 		q.grab = [2]int{g.in.X, g.in.Y}
 		if g.in.Double {
 			v.Fit()
+			if v.world != nil {
+				v.world.resetCamera(v)
+			}
 		}
 	} else if dx, dy := float64(g.in.X-q.grab[0]), float64(g.in.Y-q.grab[1]); held && (dx != 0 || dy != 0) {
 		q.grab = [2]int{g.in.X, g.in.Y}
 		if g.in.Right || g.in.Shift {
-			v.Move(dx, dy)
+			vh := float64(max(1, v.h)) / float64(max(1, r.H))
+			v.Move(dx*vh, dy*vh)
 		} else {
 			v.Turn(dx, dy)
 		}
 	}
 	if hover && g.in.Wheel != 0 {
-		v.Zoom(math.Exp(-g.in.Wheel * .12))
+		f := math.Exp(-g.in.Wheel * .12)
+		if picker, ok := g.renderer.(mapPicker); v.world != nil && ok && r.W > 0 && r.H > 0 {
+			u, t := (float64(g.in.X-r.X)+.5)/float64(r.W), (float64(g.in.Y-r.Y)+.5)/float64(r.H)
+			hit, found := picker.pickMap(v, u, t)
+			v.zoomMap(f, hit, found)
+		} else {
+			v.Zoom(f)
+		}
 		g.in.Wheel = 0
 	}
 	if !g.mute && r.W > 0 && r.H > 0 {
-		pix := v.Draw(r.W, r.H)
+		pix := g.scenePixels(v, r.W, r.H)
 		c := r.And(g.clip)
 		for y := c.Y; y < c.Y+c.H; y++ {
 			copy(g.Pix[y*g.Canvas.W+c.X:y*g.Canvas.W+c.X+c.W], pix[(y-r.Y)*r.W+c.X-r.X:])
 		}
 	}
-	g.hint(r, "Drag to turn, right drag to move, wheel to zoom, double click to fit")
+	if v.world != nil {
+		g.drawMapMarker(r, v)
+		g.hint(r, "Ctrl-click to place, right drag to pan, wheel to zoom at cursor, double click to fit")
+	} else {
+		g.hint(r, "Drag to turn, right drag to move, wheel to zoom, double click to fit")
+	}
 }
 
 func (q *panel) parts(b Rect, h int) {
@@ -1007,20 +1054,28 @@ func (q *panel) askMatrix(i int) {
 }
 
 // previewControls shares the look across models, leaving the camera per model.
-func (g *Gui) previewControls(r *Rect, v *MeshView) {
+func (g *Gui) previewControls(r *Rect) {
 	p := &g.viewport
 	if p.light == 0 {
 		*p = defaultPreview()
 	}
 	row := r.Top(g.n(28), g.n(8))
 	controls := row
-	if row.W < g.n(410) {
+	if row.W < g.n(490) {
 		controls = r.Top(g.n(28), g.n(6))
 	} else {
-		controls = row.Right(g.n(264), g.n(14))
+		controls = row.Right(g.n(342), g.n(14))
 	}
-	if g.button(controls.Right(g.n(62), g.n(8)), "preview/reset", "Reset", look{tip: "Reset lighting, background and grid. Keep the camera."}) {
+	if g.button(controls.Right(g.n(62), g.n(8)), "preview/reset", "Reset", look{tip: "Reset scene, lighting, resolution and grid. Keep the camera."}) {
 		*p = defaultPreview()
+		g.backdrop, g.scenery = nil, nil
+		g.gameValues, g.matchLight, g.sceneAxis = false, false, 0
+		if g.panel != nil && g.panel.mesh != nil {
+			g.panel.mesh.fresh = false
+		}
+	}
+	if g.button(controls.Left(g.n(70), g.n(8)), "preview/scene", "Scene", look{on: g.sceneOpen, tip: "Backdrop, render scale, materials and moving light"}) {
+		g.sceneOpen = !g.sceneOpen
 	}
 	p.grid, _ = g.check(controls.Right(g.n(58), g.n(6)), "preview/grid", "Grid", p.grid)
 	if g.button(controls, "preview/bg", "Background", look{left: true, tip: "Choose a preset or enter a hex color"}) {
@@ -1035,7 +1090,6 @@ func (g *Gui) previewControls(r *Rect, v *MeshView) {
 	p.light = 50 + int(math.Round(level*200))
 	g.label(value, fmt.Sprintf("%d%%", p.light), g.th.Accent, right)
 	g.tooltip(row, "50% to 250%. Original lighting at 100%.")
-	v.setPreview(*p)
 }
 
 func previewColor(text string) (Color, bool) {
@@ -1067,7 +1121,11 @@ func (g *Gui) backgroundDialog() {
 		if valid {
 			g.surface(chip, 5, col)
 			g.rim(chip, 5, g.th.Line2)
-			apply = func() { g.viewport.background = col; g.closeDialog() }
+			apply = func() {
+				g.viewport.background = col
+				g.backdrop = nil
+				g.closeDialog()
+			}
 			if enter {
 				g.after = append(g.after, apply)
 			}

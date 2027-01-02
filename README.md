@@ -23,6 +23,29 @@ No game files are included. You need your own extracted copy of the game.
 4. Change objects, then **Create game patch**.
 5. **Install patches**, then **Install**. Close the game first.
 
+### Preview a model in a level
+
+Open **Meshes**, select a model and choose **Scene**. The Windows build on
+`main` uses OpenGL 3.3 or later by default. If OpenGL fails, ARC falls back to
+the CPU for the model preview. You can also turn **GPU** off yourself. ARC
+remembers your choice the next time you open it.
+
+1. With **GPU** enabled, choose a level under **World**. Try Escape with
+   `IronMan.pkg` open. **Home** returns the model to its default position.
+2. Open **Map view**. Right-drag to pan, scroll to zoom and Ctrl-click a
+   surface to place the model. Leave **Snap** on to stand on terrain, a
+   bridge or a roof. **Locate** centers the map on your current position.
+   **Back** returns to the model without moving it.
+3. Use **Game values** for material settings and **Match light** for the
+   surrounding light. Try **Baked**, **Sky** and **Shadows** where available.
+   **HD** loads more detailed terrain near the model. On cards with limited
+   video memory, start with **Half** terrain and **Native** resolution.
+
+**Unpin** removes the scenery. Placement and lighting changes only affect the
+preview. ARC uses its own shaders, so lighting can differ from the game.
+When a mesh lacks usable light map coordinates, ARC can use the average
+light from that object's map.
+
 ### A single package
 
 **Open single package** opens one `.pkg` file without the rest of the game.
@@ -87,7 +110,7 @@ a copy of the old one.
 | Kind | Preview | Export | Replace or edit |
 | --- | --- | --- | --- |
 | Textures | All formats, sizes and channels | PNG, DDS | PNG, JPG, DDS |
-| Models | Textured 3D view, bones, edges | GLB with bones and weights, OBJ | OBJ |
+| Models | GPU or CPU preview, bones, edges, level scenery on GPU | GLB with bones and weights, OBJ | OBJ |
 | Materials | Textures and parameters | Raw | Parameters |
 | Sounds | XMA and MP3, up to 8 channels | WAV with all channels, MP3 when stereo | Stereo MP3 sounds, by an MP3 file |
 | Films | Video and every language | PNG pictures, WAV | New `.sfd` films |
@@ -107,25 +130,29 @@ a copy of the old one.
 
 ## Roadmap
 
-The GPU viewport is being tested in local development builds. The table below
-tracks that work separately from the features available in this repository.
+### GPU viewport
 
-| Viewport work | Status | What we are checking |
+The first GPU pass is on `main`. The Windows tests ran on a GeForce GTX 950
+with 2 GB of video memory. Level checks covered Escape, First Flight,
+Frozen Ship and Flying Base.
+
+| Work | Status | What changed |
 | --- | --- | --- |
-| GPU-01 through GPU-08 | Tested locally | OpenGL model preview, level layouts, terrain, default positions, baked lighting and shadows. The latest tests cover Escape, First Flight, Frozen Ship and Flying Base on a GTX 950. |
-| GPU-09 | In development | Read the textures assigned to level materials, improve close-up terrain and check which meshes can use baked light maps. |
-| GPU-10 | Planned | Check placement and navigation across more levels, including rooftops, bridges and ship decks. Report collision-only objects separately. |
-| GPU-11 | Planned | Reduce loading times and video memory use. Check repeated level changes on a 2 GB graphics card. |
-| GPU-12 | Planned | Test more graphics cards, the software fallback and the layout on small displays. |
+| GPU-01 through GPU-08 | Implemented | OpenGL mesh preview, level placement, terrain, lighting and local shadows |
+| GPU-09 and GPU-10 | Implemented | Material textures and normal maps, map navigation, position markers and surface placement |
+| GPU-11 | Implemented | Smaller terrain and index buffers, less duplicate texture work and cleanup when HD terrain is disabled |
+| GPU-12 and GPU-12A | Implemented | Automatic GPU startup, saved renderer choice, CPU fallback, failed upload recovery and resource cleanup |
 
-ARC uses its own preview shaders. Lighting can differ from the game, especially
-on objects without a second set of texture coordinates for baked light maps.
-Running the original Xbox 360 shaders is a separate research project.
+Further testing is welcome on other graphics cards and at higher display
+scales. For rendering issues, include the level, model, graphics card, driver
+version and a screenshot showing the Scene settings.
 
 ### Modding priorities
 
-The first goal is to make it easy to create a suit, try it in Iron Man Recomp
-and remove it without disturbing other mods.
+Next up is **MOD-01**. Check replacement assets before applying them and
+explain any incompatibilities while the original files are still untouched.
+The goal is to make it easy to create a suit, try it in Iron Man Recomp and
+remove it without disturbing other mods.
 
 - **Package recovery** — Test interrupted installs and verify restored files byte for byte.
 - **Patch management** — Show conflicts and dependencies before installing or updating mods.
@@ -148,10 +175,11 @@ and remove it without disturbing other mods.
 
 ## How it is made
 
-There is no web page, browser or framework in it. `ui.go`, `canvas.go`, `font.go`
-and `view3d.go` draw the window, `window_windows.go` and `audio_windows.go` are
-all that knows about Windows, and `ops.go` is what the buttons do. If something
-breaks, the details are in `%APPDATA%\Arc Mod Manager\crash.txt`.
+ARC draws its interface with `ui.go`, `canvas.go` and `font.go`. The mesh
+preview shares camera controls in `view3d.go` and scene settings in `scene.go`.
+The Windows OpenGL renderer is in `gpu_windows.go`, with shaders in
+`gpu_shaders.go` and shadow rendering in `gpu_shadow_windows.go`.
+Crash details go to `%APPDATA%\Arc Mod Manager\crash.txt`.
 
 ## Build
 
@@ -162,6 +190,16 @@ can be regenerated with Python and Pillow using
 
 `go test ./...` runs the tests. Those that need the game look for it in the
 folder named by the environment variable `IMGAME`, and are skipped without it.
+
+To run the Windows GPU checks in PowerShell, set `ARC_GPU_GAME` to your
+extracted game folder. Omit `ARC_GPU_BENCH` to skip the Escape timing test.
+
+```powershell
+$env:ARC_GPU_TEST = '1'
+$env:ARC_GPU_GAME = 'C:\Games\extracted_game'
+$env:ARC_GPU_BENCH = '1'
+go test -v -count=1 -run 'TestGPU|TestScene|TestPreview|TestPreference|TestBonesRestart|TestARCOpenGL|TestARCWorld' ./...
+```
 
 [docs/FORMATS.md](docs/FORMATS.md) describes the file formats.
 

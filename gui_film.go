@@ -290,6 +290,14 @@ func (g *Gui) drawFilm(r Rect) {
 			}
 		})
 	}
+	if row.W >= g.n(230) && g.button(row.Left(g.n(120), g.n(6)), "film scene", "Use as scene", look{tip: "Use the displayed frame as the mesh backdrop for this session"}) {
+		v.mu.Lock()
+		if v.im != nil {
+			g.backdrop = snapshotScene(v.im, base)
+			g.say("Mesh backdrop set to "+base, "")
+		}
+		v.mu.Unlock()
+	}
 	if len(v.f.Sounds) > 0 && g.button(row.Left(g.n(100), g.n(6)), "film wav", "Save sound", look{tip: "The sound that is chosen, as a WAV file"}) {
 		g.after = append(g.after, func() {
 			to := filepath.Join(dir, fmt.Sprintf("%s sound %d.wav", base, v.track+1))
@@ -384,7 +392,7 @@ func (g *Gui) drawFilms(r Rect) {
 	if !s.ready {
 		s.load(g.app.game)
 	}
-	l := g.splitPane(&r, "film list", &g.panes.films, 26, 290, 540)
+	l := g.splitPane(&r, "film list", 26, 290, 540)
 	row := l.Top(g.n(30), g.n(8))
 	if g.button(row.Left((row.W-g.n(8))/2, g.n(8)), "make film", "Make a film", look{main: true, tip: "A new .sfd film from pictures, a GIF or a video"}) {
 		g.after = append(g.after, func() { g.makeFilm(nil, false, nil) })
