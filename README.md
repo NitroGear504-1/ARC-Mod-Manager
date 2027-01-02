@@ -105,6 +105,35 @@ a copy of the old one.
   and then swaps the file. Turning a patch off and installing again undoes it.
   **Restore original game** puts every file back, byte for byte.
 
+## Roadmap
+
+The GPU viewport is being tested in local development builds. The table below
+tracks that work separately from the features available in this repository.
+
+| Viewport work | Status | What we are checking |
+| --- | --- | --- |
+| GPU-01 through GPU-08 | Tested locally | OpenGL model preview, level layouts, terrain, default positions, baked lighting and shadows. The latest tests cover Escape, First Flight, Frozen Ship and Flying Base on a GTX 950. |
+| GPU-09 | In development | Read the textures assigned to level materials, improve close-up terrain and check which meshes can use baked light maps. |
+| GPU-10 | Planned | Check placement and navigation across more levels, including rooftops, bridges and ship decks. Report collision-only objects separately. |
+| GPU-11 | Planned | Reduce loading times and video memory use. Check repeated level changes on a 2 GB graphics card. |
+| GPU-12 | Planned | Test more graphics cards, the software fallback and the layout on small displays. |
+
+ARC uses its own preview shaders. Lighting can differ from the game, especially
+on objects without a second set of texture coordinates for baked light maps.
+Running the original Xbox 360 shaders is a separate research project.
+
+### Modding priorities
+
+The first goal is to make it easy to create a suit, try it in Iron Man Recomp
+and remove it without disturbing other mods.
+
+- **Package recovery** — Test interrupted installs and verify restored files byte for byte.
+- **Patch management** — Show conflicts and dependencies before installing or updating mods.
+- **Model import** — Bring rigged GLB files back from Blender with their bones, weights, UVs and materials. Evaluate FBX support afterward.
+- **Textures and materials** — Check mipmaps, alpha, normal maps and shared references before saving.
+- **Custom suits** — Verify previews and holograms, then test adding, updating and removing a separate suit slot in Iron Man Recomp.
+- **Usability and releases** — Check keyboard navigation, small windows and the existing editors. Test a clean installation and document the steps.
+
 ## Limits
 
 - OBJ files have no bone weights. Each vertex takes those of the nearest vertex
