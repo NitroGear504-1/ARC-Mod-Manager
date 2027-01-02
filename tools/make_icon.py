@@ -6,7 +6,7 @@ icon or the version. Needs Pillow."""
 import io, struct, sys
 from PIL import Image, ImageDraw
 
-VERSION = (2, 7, 2, 0)
+VERSION = (1, 0, 0, 0)
 
 
 def picture(size):

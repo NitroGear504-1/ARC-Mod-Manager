@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const version = "2.7.2"
+const version = "1.0.0"
 
 // configDir is where the settings and the log are.
 func configDir() string {
